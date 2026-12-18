@@ -14,6 +14,12 @@ The app entry point lives in `VeggieLoops.html`, with static defaults in `Veggie
 - **FX pedals:** Addable delay, reverb, distortion, chorus, and compressor pedals with audio chaining.
 - **Pattern tools:** Musical randomization, scene saving/loading, and piano-roll note editing.
 
+## Scene Chain, loop export, and demo beat
+
+- **Scene Chain:** Shift-click numbered scene slots to save patterns using the same instruments and effects rack. Add saved slots to the chain, set each block's repeat count, and use the arrows to move blocks. Repeats play until the tracks reach a shared downbeat. **Make Unique** copies just that block's scene to a free slot; edit it and Shift-click the new slot to save. **Play Chain** starts from the first block and stops at the end. The current rack is left on the last played scene; use Undo to get back to the pre-play edit. Chains are included in session JSON files.
+- **Export Loop WAV:** Stop playback, then render a fixed-length stereo PCM WAV for the current sequenced loop using built-in instruments and samples. Loop export omits the metronome and cuts effects tails at the loop boundary; use **Export** for real-time recording and Line In. **Batch Scenes** still records saved slots in numeric order, independently of Scene Chain.
+- **Load Demo Beat:** Confirm to open an editable two-bar example with factory samples, bass, a pluck arpeggio, and delay. Save your current session first if you want a separate copy, or Undo the load to get it back.
+
 ## Current Direction
 
 - Keep the app static, browser-native, and framework-free.
@@ -66,3 +72,8 @@ The tests serve the app over local HTTP and cover core UI, sampler loading, MIDI
 - Added GitHub Pages entry files: `index.html` and `.nojekyll`.
 - Split app styling and runtime code into `VeggieLoops.css` and `VeggieLoops.js`.
 - Split static app defaults and sampler manifests into `VeggieLoops.config.js`.
+
+To smoke-test the demo, WAV download and Scene Chain in Chromium, run
+`python -m http.server 49341` in one terminal and
+`python tests/synkopa-workflow.py` in another with Python Playwright installed.
+Set `CHROMIUM_PATH` if using a system Chromium.

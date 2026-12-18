@@ -28,7 +28,9 @@
             <button id="click-btn" data-tooltip-title="Metronome"
                 data-tooltip="Toggle the 4/4 click track to help with timing.">CLICK</button>
             <button id="export-btn" data-tooltip-title="Export Mix"
-                data-tooltip="Download your current performance as a high-quality WAV file.">EXPORT</button>
+                data-tooltip="Record the current mix in real time using a format supported by this browser.">EXPORT</button>
+            <button id="wav-export-btn" data-tooltip-title="Export Loop WAV"
+                data-tooltip="Render one exact-length stereo loop from built-in instruments and samples. Tails stop at the loop boundary.">EXPORT LOOP WAV</button>
             <button id="batch-export-btn" data-tooltip-title="Batch Export"
                 data-tooltip="Automatically record and export all scenes in your project sequentially.">BATCH
                 SCENES</button>
@@ -37,6 +39,8 @@
                 SESSION</button>
             <button id="load-btn" data-tooltip-title="Load Session"
                 data-tooltip="Upload a previously saved .json session file to restore your work.">LOAD SESSION</button>
+            <button type="button" id="load-demo-btn" data-tooltip-title="Load Demo Beat"
+                data-tooltip="Load an editable two-bar sampler, bass and arpeggio demo. You can undo the load.">LOAD DEMO BEAT</button>
             <input type="file" id="session-load-input" style="display:none;" accept=".json">
         </div>
         <div class="controls-group" id="beat-counter" style="gap: 8px; padding: 4px 16px;">
@@ -92,6 +96,17 @@
             </div>
         </div>
     </header>
+
+    <section id="scene-chain" aria-labelledby="chain-heading">
+        <div class="chain-toolbar">
+            <strong id="chain-heading">Scene Chain</strong>
+            <select id="chain-scene-picker" aria-label="Saved scene to add"></select>
+            <button id="chain-add" type="button">+ Add</button>
+            <button id="chain-play" type="button" disabled>Play Chain</button>
+        </div>
+        <ol id="chain-blocks" aria-label="Scene play order"></ol>
+        <span id="chain-status" role="status"></span>
+    </section>
 
     <main>
         <div class="left-sidebar" id="drawers-container">
