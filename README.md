@@ -20,6 +20,12 @@ The app entry point lives in `VeggieLoops.html`, with static defaults in `Veggie
 - **Export Loop WAV:** Stop playback, then render a fixed-length stereo PCM WAV for the current sequenced loop using built-in instruments and samples. Loop export omits the metronome and cuts effects tails at the loop boundary; use **Export** for real-time recording and Line In. **Batch Scenes** still records saved slots in numeric order, independently of Scene Chain.
 - **Load Demo Beat:** Confirm to open an editable two-bar example with factory samples, bass, a pluck arpeggio, and delay. Save your current session first if you want a separate copy, or Undo the load to get it back.
 
+## Mobile Studio
+
+On phones, **Steps** provides touch-sized buttons for the selected track, sound, and bar. **Pads** plays the Drum Set sampler, **Scenes** saves without Shift-click and uses the same Scene Chain, and **Project** offers the demo, session files, and WAV export. The phone view edits the same session as desktop. Use a wider screen for the full rack, mixer, and patching tools.
+
+Run `python tests/mobile-workflow.py` with the app served on port 49341 to smoke-test the Android layout in Chromium.
+
 ## Current Direction
 
 - Keep the app static, browser-native, and framework-free.

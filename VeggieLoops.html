@@ -8,6 +8,7 @@
     <link rel="icon"
         href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23050507'/%3E%3Ctext x='16' y='23' text-anchor='middle' font-size='22' font-family='Arial' font-weight='700' fill='%2300f2ff'%3EV%3C/text%3E%3C/svg%3E">
     <link rel="stylesheet" href="VeggieLoops.css">
+    <link rel="stylesheet" href="VeggieLoops.mobile.css">
 </head>
 
 <body>
@@ -97,6 +98,68 @@
         </div>
     </header>
 
+    <section id="mobile-studio" aria-label="VeggieLoops mobile studio">
+        <div class="mobile-sticky">
+            <div class="mobile-top">
+                <div><div class="mobile-kicker">POCKET STUDIO</div><strong class="mobile-brand">Veggie<span>Loops</span></strong></div>
+                <label class="mobile-tempo">BPM <input id="mobile-bpm" type="number" inputmode="numeric" min="20" max="400" aria-label="Tempo in beats per minute"></label>
+                <button id="mobile-play" type="button">Play</button>
+            </div>
+            <nav class="mobile-tabs" aria-label="Studio views">
+                <button type="button" data-mobile-view="steps" aria-pressed="true">Steps</button>
+                <button type="button" data-mobile-view="pads" aria-pressed="false">Pads</button>
+                <button type="button" data-mobile-view="scenes" aria-pressed="false">Scenes</button>
+                <button type="button" data-mobile-view="project" aria-pressed="false">Project</button>
+            </nav>
+        </div>
+        <div class="mobile-content">
+            <div id="mobile-track-line">
+                <label>Track <select id="mobile-track"></select></label>
+                <button id="mobile-mute" type="button" aria-pressed="false">Mute</button>
+                <button id="mobile-solo" type="button" aria-pressed="false">Solo</button>
+            </div>
+            <section id="mobile-steps" class="mobile-pane" aria-label="Step sequencer">
+                <div class="mobile-pane-heading"><div><div class="mobile-kicker">EDIT PATTERN</div><h2>Step sequencer</h2></div><button id="mobile-undo" type="button">Undo</button></div>
+                <p class="mobile-help">Pick a sound or note, then tap steps to turn them on or off.</p>
+                <div class="mobile-fields">
+                    <label>Sound / note <select id="mobile-lane"></select></label>
+                    <label>Bar <select id="mobile-bar"></select></label>
+                </div>
+                <div id="mobile-step-grid" aria-label="Steps for the selected bar"></div>
+                <p id="mobile-step-info" class="mobile-help" role="status"></p>
+            </section>
+            <section id="mobile-pads" class="mobile-pane" aria-label="Sampler pads" hidden>
+                <div class="mobile-pane-heading"><div><div class="mobile-kicker">PLAY</div><h2>Sampler pads</h2></div><button id="mobile-bank" type="button">Bank A</button></div>
+                <p class="mobile-help">Tap a pad to hear it. Switch banks for another set of sounds.</p>
+                <div id="mobile-pad-grid" aria-label="Sampler pads"></div>
+                <p id="mobile-pad-info" class="mobile-help" role="status"></p>
+            </section>
+            <section id="mobile-scenes" class="mobile-pane" aria-label="Scenes" hidden>
+                <div class="mobile-kicker">ARRANGE</div><h2>Scenes</h2>
+                <p class="mobile-help">Save a pattern to a slot, then add it to the chain below.</p>
+                <div class="mobile-fields">
+                    <label>Scene slot <select id="mobile-scene"></select></label>
+                    <button id="mobile-scene-save" type="button">Save scene</button>
+                    <button id="mobile-scene-load" type="button">Load</button>
+                </div>
+                <p id="mobile-scene-info" class="mobile-help" role="status"></p>
+            </section>
+            <section id="mobile-project" class="mobile-pane" aria-label="Project" hidden>
+                <div class="mobile-kicker">SESSION</div><h2>Project</h2>
+                <p class="mobile-help">Try a beat, keep your edits, or export the current loop.</p>
+                <div class="mobile-project-actions">
+                    <button type="button" data-mobile-action="load-demo-btn">Load demo beat</button>
+                    <button type="button" data-mobile-action="wav-export-btn">Export loop WAV</button>
+                    <button type="button" data-mobile-action="save-btn">Save session</button>
+                    <button type="button" data-mobile-action="load-btn">Open session</button>
+                    <button type="button" data-mobile-action="export-btn">Record live mix</button>
+                    <button type="button" data-mobile-action="click-btn" aria-pressed="false">Metronome</button>
+                </div>
+                <p class="mobile-help">Open the studio on a wider screen for the full mixer, effects, and patch cables.</p>
+            </section>
+        </div>
+    </section>
+
     <section id="scene-chain" aria-labelledby="chain-heading">
         <div class="chain-toolbar">
             <strong id="chain-heading">Scene Chain</strong>
@@ -185,6 +248,7 @@
     <script src="vendor/tonal.min.js"></script>
     <script src="VeggieLoops.config.js"></script>
     <script src="VeggieLoops.js"></script>
+    <script src="VeggieLoops.mobile.js"></script>
 </body>
 
 </html>
