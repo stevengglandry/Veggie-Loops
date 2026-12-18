@@ -43,7 +43,11 @@
             document.querySelectorAll('[id^="mod_wobble_"]').forEach(el => window.cableElementCache.mod_wobble.set(el.id, el));
         }
         // --- State & Config ---
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        // The temporary same-origin render frame gets its own audio graph and state.
+        const offlineRenderFrame = window.frameElement?.dataset.veggieWavFrames;
+        const audioCtx = offlineRenderFrame
+            ? new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, Number(offlineRenderFrame), Number(window.frameElement.dataset.veggieWavRate))
+            : new (window.AudioContext || window.webkitAudioContext)();
         // --- Audio Routing Setup ---
         function createMasterSoftClipCurve(threshold = 0.82) {
             const curve = new Float32Array(2048);
@@ -82,7 +86,7 @@
         masterAnalyser.connect(audioCtx.destination);
 
         function createToneBridge() {
-            const ToneRef = window.Tone;
+            const ToneRef = offlineRenderFrame ? null : window.Tone;
             const bridge = {
                 available: !!ToneRef,
                 enabled: false,
@@ -609,6 +613,7 @@
             drawers: [createDrawer()],
             fxUnits: [],
             scenes: Array(8).fill(null),
+            sceneChain: [],
             undoStack: [],
             redoStack: [],
             maxUndo: 30,
@@ -5029,7 +5034,8 @@
                 })),
                 bpm: state.bpm,
                 key: state.globalKey,
-                scale: state.globalScale
+                scale: state.globalScale,
+                timeSignature: state.timeSignature
             };
             renderScenes();
         }
@@ -5037,6 +5043,29 @@
         function loadScene(idx) {
             if (!state.scenes[idx]) return;
             const scene = state.scenes[idx];
+
+            // Restore global settings before normalizing saved grids for this scale.
+            if ([3, 4, 5].includes(scene.timeSignature)) {
+                state.timeSignature = scene.timeSignature;
+                document.getElementById('sig-input').value = scene.timeSignature;
+                renderBeatCounter();
+            }
+            if (scene.bpm) {
+                state.bpm = scene.bpm;
+                toneBridge.setBpm(state.bpm);
+                document.getElementById('bpm-input').value = state.bpm;
+            }
+            if (scene.key) {
+                state.globalKey = scene.key;
+                document.getElementById('key-input').value = state.globalKey;
+            }
+            if (scene.scale) {
+                state.globalScale = scene.scale;
+                document.getElementById('scale-input').value = state.globalScale;
+            }
+
+            updateInstrumentRows();
+            trackElementCache.clear();
 
             // 1. Restore Tracks
             scene.tracks.forEach((trackData, i) => {
@@ -5062,22 +5091,6 @@
                 });
             }
 
-            // 3. Restore Global BPM/Key/Scale
-            if (scene.bpm) {
-                state.bpm = scene.bpm;
-                toneBridge.setBpm(state.bpm);
-                document.getElementById('bpm-input').value = state.bpm;
-            }
-            if (scene.key) {
-                state.globalKey = scene.key;
-                document.getElementById('key-input').value = state.globalKey;
-            }
-            if (scene.scale) {
-                state.globalScale = scene.scale;
-                document.getElementById('scale-input').value = state.globalScale;
-            }
-
-            changeScale();
             routeAllAudioConnections();
             renderTracks();
             renderFxPanels();
@@ -5096,6 +5109,7 @@
                     btn.style.borderColor = 'var(--accent-cyan)';
                     btn.style.color = 'var(--accent-cyan)';
                 }
+                btn.disabled = !!sceneChainRun;
                 btn.onclick = (e) => {
                     if (e.shiftKey) saveScene(i);
                     else loadScene(i);
@@ -5105,7 +5119,204 @@
                 btn.setAttribute('data-tooltip-hotkey', 'Click: load / Shift+Click: save');
                 cont.appendChild(btn);
             }
+            renderSceneChain();
         }
+        const maxChainBlocks = 32;
+        const maxChainRepeats = 16;
+        const chainPicker = document.getElementById('chain-scene-picker');
+        const chainList = document.getElementById('chain-blocks');
+        const chainPlay = document.getElementById('chain-play');
+        const chainAdd = document.getElementById('chain-add');
+        const chainStatus = document.getElementById('chain-status');
+        let sceneChainRun = null;
+        let chainEndTimer;
+
+        function normalizeSceneChain(chain) {
+            if (!Array.isArray(chain)) return [];
+            return chain.filter(block => Number.isInteger(block?.scene) &&
+                block.scene >= 0 && block.scene < 8 && state.scenes[block.scene])
+                .slice(0, maxChainBlocks)
+                .map(({ scene, repeats }) => ({
+                    scene,
+                    repeats: Math.max(1, Math.min(maxChainRepeats, Math.floor(Number(repeats) || 1)))
+                }));
+        }
+
+        function renderSceneChain(focusIndex, focusAction) {
+            if (!chainList) return;
+            const running = !!sceneChainRun;
+            const previousChoice = chainPicker.value;
+            chainPicker.replaceChildren();
+            for (let i = 0; i < 8; i++) {
+                if (state.scenes[i]) chainPicker.add(new Option(`Scene ${i + 1}`, i));
+            }
+            if (!chainPicker.options.length) chainPicker.add(new Option('Save a scene first', ''));
+            if ([...chainPicker.options].some(option => option.value === previousChoice)) chainPicker.value = previousChoice;
+            chainPicker.disabled = running || chainPicker.value === '';
+            chainAdd.disabled = chainPicker.disabled || state.sceneChain.length >= maxChainBlocks;
+            chainPlay.disabled = !running && !state.sceneChain.length;
+            chainPlay.textContent = running ? 'Stop Chain' : 'Play Chain';
+            chainPlay.classList.toggle('active', running);
+            chainList.replaceChildren();
+            const freeSlot = Array.from({ length: 8 }, (_, i) => i).find(i => !state.scenes[i]);
+            state.sceneChain.forEach((block, index) => {
+                const card = document.createElement('li');
+                const label = `Block ${index + 1}, Scene ${block.scene + 1}`;
+                card.setAttribute('aria-label', label);
+                if (sceneChainRun?.index === index) {
+                    card.classList.add('active');
+                    card.setAttribute('aria-current', 'true');
+                }
+                const name = document.createElement('strong');
+                name.textContent = `Scene ${block.scene + 1}`;
+                const repeat = document.createElement('input');
+                repeat.type = 'number';
+                repeat.min = '1';
+                repeat.max = String(maxChainRepeats);
+                repeat.value = String(block.repeats);
+                repeat.title = 'Full loop repeats';
+                repeat.setAttribute('aria-label', `Repeats for ${label}`);
+                repeat.disabled = running;
+                repeat.onchange = () => {
+                    const value = Math.max(1, Math.min(maxChainRepeats, Math.floor(Number(repeat.value) || 1)));
+                    if (value !== block.repeats) {
+                        pushUndo();
+                        block.repeats = value;
+                    }
+                    repeat.value = String(value);
+                };
+                card.append(name, repeat);
+                function addButton(action, glyph, text, disabled, callback) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.dataset.action = action;
+                    button.textContent = glyph;
+                    button.setAttribute('aria-label', `${text}: ${label}`);
+                    button.title = text;
+                    button.disabled = running || disabled;
+                    button.onclick = callback;
+                    card.append(button);
+                }
+                function move(offset) {
+                    pushUndo();
+                    state.sceneChain.splice(index, 1);
+                    state.sceneChain.splice(index + offset, 0, block);
+                    renderSceneChain(index + offset, offset < 0 ? 'earlier' : 'later');
+                }
+                addButton('earlier', '‹', 'Move earlier', index === 0, () => move(-1));
+                addButton('later', '›', 'Move later', index === state.sceneChain.length - 1, () => move(1));
+                addButton('unique', 'Make Unique', freeSlot === undefined
+                    ? 'Make Unique needs an empty scene slot' : 'Make Unique', freeSlot === undefined, () => {
+                    pushUndo();
+                    state.scenes[freeSlot] = cloneData(state.scenes[block.scene], null);
+                    block.scene = freeSlot;
+                    renderScenes();
+                    loadScene(freeSlot);
+                    chainStatus.textContent = `Copied to Scene ${freeSlot + 1}. Edit it, then Shift-click that slot to save.`;
+                });
+                addButton('remove', '×', 'Remove block', false, () => {
+                    pushUndo();
+                    state.sceneChain.splice(index, 1);
+                    renderSceneChain(Math.min(index, state.sceneChain.length - 1), 'remove');
+                });
+                chainList.append(card);
+            });
+            if (focusAction) {
+                const card = chainList.children[focusIndex];
+                (card?.querySelector(`[data-action="${focusAction}"]:enabled`) ||
+                    card?.querySelector('button:enabled') || chainAdd).focus();
+            }
+        }
+
+        function stopSceneChain(message = 'Chain stopped.') {
+            if (!sceneChainRun) return;
+            sceneChainRun = null;
+            clearTimeout(chainEndTimer);
+            chainStatus.textContent = message;
+            renderScenes();
+        }
+
+        // A complete repeat reaches the common downbeat of every track,
+        // including mixed lengths such as two and three bars.
+        function combinedLoopSteps(tracks) {
+            const gcd = (a, b) => {
+                while (b) [a, b] = [b, a % b];
+                return a;
+            };
+            return tracks.reduce((steps, track) => {
+                const subdiv = track.subdiv || 4;
+                const ratio = Math.round(state.stepsPerBeat / subdiv);
+                const period = Math.round(state.timeSignature * subdiv) *
+                    (track.loopMultiplier || 1) * ratio;
+                return Number.isSafeInteger(period) && period > 0 ? steps / gcd(steps, period) * period : steps;
+            }, state.totalSteps);
+        }
+
+        function enterChainBlock(index) {
+            const block = sceneChainRun.blocks[index];
+            sceneChainRun.index = index;
+            state.currentStep = 0;
+            loadScene(block.scene);
+            sceneChainRun.endStep = combinedLoopSteps(state.tracks) * block.repeats;
+            chainStatus.textContent = `Playing Scene ${block.scene + 1} · block ${index + 1} of ${sceneChainRun.blocks.length}`;
+        }
+
+        function finishChainAt(time) {
+            const run = sceneChainRun;
+            // Scheduling runs ahead of playback. Do not stop while the last
+            // scheduled notes are still waiting for their audio-clock time.
+            function waitForAudioBoundary() {
+                if (sceneChainRun !== run || !state.isPlaying) return;
+                const delay = (time - audioCtx.currentTime) * 1000;
+                if (delay > 1) {
+                    chainEndTimer = setTimeout(waitForAudioBoundary, Math.max(10, delay));
+                    return;
+                }
+                stopSceneChain('Chain finished.');
+                playBtn.click();
+            }
+            waitForAudioBoundary();
+        }
+
+        chainAdd.onclick = () => {
+            if (sceneChainRun || chainPicker.value === '' || state.sceneChain.length >= maxChainBlocks) return;
+            pushUndo();
+            state.sceneChain.push({ scene: Number(chainPicker.value), repeats: 1 });
+            chainStatus.textContent = '';
+            renderSceneChain();
+            if (chainAdd.disabled) chainPlay.focus();
+        };
+        chainPlay.onclick = () => {
+            if (sceneChainRun) {
+                playBtn.click();
+                return;
+            }
+            if (state.isExporting) {
+                chainStatus.textContent = 'Finish the live export before playing the chain.';
+                return;
+            }
+            const blocks = normalizeSceneChain(state.sceneChain);
+            if (!blocks.length) return;
+            // Legacy scene snapshots restore into the existing rack by position.
+            // Reject a different rack instead of playing omitted or wrong tracks.
+            const compatible = blocks.every(({ scene }) => {
+                const snapshot = state.scenes[scene];
+                return snapshot.tracks?.length === state.tracks.length &&
+                    snapshot.tracks.every((track, i) => resolveTrackTypeId(track.typeId) === state.tracks[i].typeId) &&
+                    (snapshot.fx?.length || 0) === state.fxUnits.length &&
+                    (snapshot.fx || []).every((fx, i) => fx.type === state.fxUnits[i].type);
+            });
+            if (!compatible) {
+                chainStatus.textContent = 'Use scenes saved with the same instrument and effects rack.';
+                return;
+            }
+            if (state.isPlaying) playBtn.click();
+            pushUndo();
+            sceneChainRun = { blocks, index: 0, endStep: 0 };
+            enterChainBlock(0);
+            playBtn.click();
+        };
+
         setTimeout(renderScenes, 100);
 
         // --- Euclidean Rhythm Helper ---
@@ -6477,7 +6688,7 @@
             if (template.type === 'drum' && isSamplerDrumVariant(track, rowIdx)) {
                 const samplerPadIdx = getSamplerPadIndexForRow(track, rowIdx);
                 const delay = Math.max(0, (time - audioCtx.currentTime) * 1000);
-                setTimeout(() => flashSamplerPadControls(track, samplerPadIdx), delay);
+                if (!offlineRenderFrame) setTimeout(() => flashSamplerPadControls(track, samplerPadIdx), delay);
 
                 const currentBank = track.samplerBank || 'A';
                 if (currentBank === 'A' && typeof mcp2000_config !== 'undefined' && mcp2000_config.pads[samplerPadIdx]) {
@@ -7318,7 +7529,7 @@
         }
 
         function scheduleNote(step, time) {
-            requestAnimationFrame(() => {
+            if (!offlineRenderFrame) requestAnimationFrame(() => {
                 document.querySelectorAll('.step.current').forEach(s => s.classList.remove('current'));
                 state.tracks.forEach((track, tIdx) => {
                     const currentTrackSubdiv = track.subdiv || 4;
@@ -7380,7 +7591,7 @@
                                 const stepDur = (60.0 / state.bpm) / currentTrackSubdiv;
                                 playTime += stepData.jitter * stepDur;
                             }
-                            noteOn(track, r, playTime, stepData);
+                            noteOn(track, r, offlineRenderFrame ? Math.max(0, playTime) : playTime, stepData);
                         }
                     }
                 }
@@ -7426,6 +7637,14 @@
             if (sigVal) state.timeSignature = parseInt(sigVal);
 
             while (nextNoteTime < audioCtx.currentTime + 0.1) {
+                if (sceneChainRun && state.currentStep >= sceneChainRun.endStep) {
+                    const nextBlock = sceneChainRun.index + 1;
+                    if (nextBlock >= sceneChainRun.blocks.length) {
+                        finishChainAt(nextNoteTime);
+                        return;
+                    }
+                    enterChainBlock(nextBlock);
+                }
                 // Batch Export Scene Transition Logic
                 if (state.isExporting && isBatching) {
                     const maxMult = Math.max(1, ...state.tracks.map(t => t.loopMultiplier || 1));
@@ -7474,6 +7693,7 @@
                 clearTimeout(timerID);
                 panic();
                 activeKeys.clear();
+                stopSceneChain();
                 playBtn.textContent = 'PLAY'; playBtn.classList.remove('active');
             }
         };
@@ -7569,7 +7789,7 @@
         }
 
         window.addEventListener('keydown', (e) => {
-            if (isFocusedOnInput() || e.repeat) return;
+            if (isFocusedOnInput() || e.repeat || e.target.closest?.('#scene-chain')) return;
             if (e.code === 'Space') { e.preventDefault(); playBtn.click(); return; }
             if (e.key === 'Escape') { panic(); return; }
 
@@ -7630,6 +7850,133 @@
             return tag === 'SELECT' || tag === 'TEXTAREA' || el.isContentEditable;
         }
 
+        // --- Offline loop export ---
+        function encodeLoopWav(buffer) {
+            const channels = buffer.numberOfChannels;
+            const bytes = buffer.length * channels * 2;
+            const data = new ArrayBuffer(44 + bytes);
+            const view = new DataView(data);
+            const tag = (offset, name) => {
+                for (let i = 0; i < name.length; i++) view.setUint8(offset + i, name.charCodeAt(i));
+            };
+            tag(0, 'RIFF'); view.setUint32(4, 36 + bytes, true);
+            tag(8, 'WAVE'); tag(12, 'fmt '); view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true); view.setUint16(22, channels, true);
+            view.setUint32(24, buffer.sampleRate, true);
+            view.setUint32(28, buffer.sampleRate * channels * 2, true);
+            view.setUint16(32, channels * 2, true); view.setUint16(34, 16, true);
+            tag(36, 'data'); view.setUint32(40, bytes, true);
+            const planes = Array.from({ length: channels }, (_, ch) => buffer.getChannelData(ch));
+            for (let i = 0, offset = 44; i < buffer.length; i++) {
+                for (const plane of planes) {
+                    const sample = Math.max(-1, Math.min(1, plane[i]));
+                    view.setInt16(offset, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+                    offset += 2;
+                }
+            }
+            return new Blob([data], { type: 'audio/wav' });
+        }
+
+        async function renderWavFrame(session, settings) {
+            applySessionData(session);
+            masterGain.gain.value = settings.master;
+            // Preload exactly the pads used by the loop, including internal MIDI
+            // doubling targets: all note scheduling below must be synchronous.
+            await Promise.all(settings.sampleFiles.map(async file => {
+                if (!await loadMCP2000Sample(file)) throw new Error('Could not load sample: ' + file);
+            }));
+            state.tracks.forEach((track, index) => {
+                track.panNode.pan.value = settings.pan[index];
+                track.randOnLoop = false;
+            });
+            state.clickTrack = false;
+            const stepDuration = 60 / state.bpm / state.stepsPerBeat;
+            for (let step = 0; step < settings.steps; step++) {
+                state.currentStep = step;
+                scheduleNote(step, step * stepDuration);
+            }
+            return encodeLoopWav(await audioCtx.startRendering());
+        }
+        if (offlineRenderFrame) window.renderVeggieLoopWav = renderWavFrame;
+
+        const wavExportBtn = document.getElementById('wav-export-btn');
+        wavExportBtn.onclick = async () => {
+            if (state.isPlaying || state.isExporting) { alert("Stop playback before exporting a loop WAV."); return; }
+            const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+            if (!Offline) { alert('Offline WAV export is not available in this browser.'); return; }
+            const anySolo = state.tracks.some(track => track.solo);
+            const audible = state.tracks.filter(track => !track.muted && (!anySolo || track.solo));
+            if (audible.some(track => track.typeId === 'lineIn')) {
+                alert('Offline WAV export supports built-in instruments and samples. Use Export for Line In tracks.');
+                return;
+            }
+            const steps = combinedLoopSteps(audible);
+            const rate = audioCtx.sampleRate;
+            const frames = Math.round(steps * 60 / state.bpm / state.stepsPerBeat * rate);
+            if (!Number.isSafeInteger(frames) || frames < 1 || frames > rate * 120) {
+                alert('This loop is longer than the 2-minute WAV limit or has an invalid length.');
+                return;
+            }
+            const requiredSamples = new Set();
+            const addSample = (track, row) => {
+                if (instrumentTypes[track.typeId]?.type !== 'drum' || !isSamplerDrumVariant(track, row)) return;
+                const file = getPadFileName(getSamplerBankPads(track.samplerBank)[getSamplerPadIndexForRow(track, row)]);
+                if (file) requiredSamples.add(file);
+            };
+            audible.forEach(track => {
+                const doubled = state.tracks.find(t => t.id === track.midiDoublingTargetId);
+                track.grid.forEach((row, index) => {
+                    if (!row.some(step => typeof step === 'object' ? step?.on : step)) return;
+                    addSample(track, index);
+                    if (doubled) addSample(doubled, index);
+                });
+            });
+            const snapshot = getSessionData({ forScene: true });
+            snapshot.scenes = [];
+            snapshot.drawers = state.drawers.map(drawer => JSON.parse(JSON.stringify(drawer)));
+            // Muted Line In must not try to open or decode input in the offline frame.
+            snapshot.tracks.forEach(track => {
+                track.lineInClipDataUrl = null;
+                track.lineInClipRef = null;
+            });
+            const settings = { steps, sampleFiles: [...requiredSamples], master: masterGain.gain.value, pan: state.tracks.map(track => track.panNode.pan.value) };
+            const frame = document.createElement('iframe');
+            frame.hidden = true;
+            frame.title = 'Offline audio rendering';
+            frame.dataset.veggieWavFrames = String(frames);
+            frame.dataset.veggieWavRate = String(rate);
+            wavExportBtn.disabled = true;
+            wavExportBtn.textContent = 'RENDERING…';
+            let timeout;
+            try {
+                const loaded = new Promise((resolve, reject) => {
+                    frame.onload = resolve;
+                    frame.onerror = () => reject(new Error('Offline renderer did not load.'));
+                    timeout = setTimeout(() => reject(new Error('Offline renderer did not load.')), 15000);
+                });
+                frame.src = new URL('VeggieLoops.html', location.href).href;
+                document.body.appendChild(frame);
+                await loaded;
+                const render = frame.contentWindow?.renderVeggieLoopWav;
+                if (!render) throw new Error('Offline renderer did not start.');
+                const blob = await render(snapshot, settings);
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'VeggieLoops_Loop.wav';
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 10000);
+            } catch (error) {
+                console.error('Offline WAV export failed:', error);
+                alert('Could not export WAV: ' + error.message);
+            } finally {
+                clearTimeout(timeout);
+                frame.remove();
+                wavExportBtn.disabled = false;
+                wavExportBtn.textContent = 'EXPORT LOOP WAV';
+            }
+        };
+
         const exportBtn = document.getElementById('export-btn');
         const batchExportBtn = document.getElementById('batch-export-btn');
         let exportFilename = "Vibleton_Export";
@@ -7646,7 +7993,7 @@
         }
 
         function triggerExport(filename, callback) {
-            if (state.isExporting) return;
+            if (state.isExporting || sceneChainRun) return;
             if (audioCtx.state === 'suspended') audioCtx.resume();
 
             state.isExporting = true;
@@ -7674,7 +8021,7 @@
                 try { masterAnalyser.disconnect(dest); } catch (e) { }
                 const blob = new Blob(recordedChunks, { type: mimeType });
                 const isMp3 = mimeType.includes('mpeg') || mimeType.includes('mp3');
-                const ext = isMp3 ? 'mp3' : (mimeType.includes('ogg') ? 'ogg' : 'webm');
+                const ext = isMp3 ? 'mp3' : mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'mp4' : 'webm';
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a'); a.href = url; a.download = `${exportFilename}_${Date.now()}.${ext}`; a.click();
                 if (onExportComplete) {
@@ -7708,11 +8055,19 @@
         }
 
         exportBtn.onclick = () => {
+            if (sceneChainRun) {
+                chainStatus.textContent = 'Stop the Scene Chain first to start a live export.';
+                return;
+            }
             if (state.isExporting) { stopExport(); return; }
             triggerExport("Vibleton_Export", null);
         };
 
         batchExportBtn.onclick = () => {
+            if (sceneChainRun) {
+                chainStatus.textContent = 'Stop the Scene Chain first to use Batch Scenes.';
+                return;
+            }
             if (isBatching) {
                 isBatching = false;
                 batchExportBtn.textContent = 'BATCH SCENES';
@@ -8495,6 +8850,7 @@
                     audioRoute: u.audioRoute || 'master',
                     outputGain: u.outputGain ?? 0.75
                 })),
+                sceneChain: cloneData(state.sceneChain, []),
                 scenes: resolveLineInClipRefs(JSON.parse(JSON.stringify(state.scenes)), options),
                 drawers: state.drawers.map(d => ({
                     id: d.id,
@@ -8508,6 +8864,7 @@
 
         function applySessionData(data) {
             if (!data) return;
+            if (sceneChainRun) playBtn.click();
 
             // 1. Restore Global Settings
             if (data.bpm) {
@@ -8516,7 +8873,11 @@
                 const bpmIn = document.getElementById('bpm-input');
                 if (bpmIn) bpmIn.value = state.bpm;
             }
-            if (data.timeSignature) state.timeSignature = data.timeSignature;
+            if (data.timeSignature) {
+                state.timeSignature = data.timeSignature;
+                const signatureInput = document.getElementById('sig-input');
+                if (signatureInput) signatureInput.value = state.timeSignature;
+            }
             if (data.globalKey) {
                 state.globalKey = data.globalKey;
                 const keyIn = document.getElementById('key-input');
@@ -8533,6 +8894,7 @@
 
             // 2. Restore Tracks
             if (data.tracks) {
+                updateInstrumentRows();
                 state.tracks.forEach(t => t.cleanup && t.cleanup());
                 state.tracks = data.tracks.map(trackData => hydrateTrack(trackData));
             }
@@ -8554,7 +8916,9 @@
             }
 
             // 4. Restore Scenes
-            if (data.scenes) state.scenes = data.scenes;
+            if (Array.isArray(data.scenes)) state.scenes = data.scenes;
+            state.sceneChain = normalizeSceneChain(data.sceneChain);
+            chainStatus.textContent = '';
 
             // 5. Restore Drawers
             if (data.drawers) {
@@ -8634,6 +8998,75 @@
         document.getElementById('load-btn').onclick = () => document.getElementById('session-load-input').click();
         document.getElementById('session-load-input').onchange = loadSession;
 
+        // --- Editable demo session (factory sounds only) ---
+        const demoDrumHits = {
+            0: [0, 6, 10, 16, 22, 27],
+            1: [4, 12, 20, 28],
+            2: [2, 5, 8, 11, 14, 18, 21, 24, 26, 30],
+            3: [15, 31],
+            10: [19, 29]
+        };
+
+        function buildDemoBeat() {
+            const tracks = ['drumSet', 'bass', 'pluck'].map((typeId, i) => ({
+                typeId, id: `trk_demo_${i}`, loopMultiplier: 2,
+                volume: [0.64, 0.40, 0.28][i], grid: [], audioRoute: i === 2 ? 'fx_demo_delay' : 'master'
+            }));
+            function put(track, row, step, length = 1) {
+                if (!track.grid[row]) track.grid[row] = [];
+                track.grid[row][step] = { on: true, length };
+            }
+            Object.entries(demoDrumHits).forEach(([row, steps]) => {
+                steps.forEach(step => put(tracks[0], +row, step));
+            });
+            const rows = getScaleRows(noteNames.indexOf('C'), 'minor');
+            const rowOf = note => rows.findIndex(row => noteNameToAbsoluteSemitone(row) === noteNameToAbsoluteSemitone(note));
+            [[0, 'C4', 4], [6, 'C4', 2], [10, 'G4', 4], [16, 'Ab4', 4],
+                [22, 'Ab4', 2], [26, 'G4', 4]].forEach(([step, note, length]) => {
+                const row = rowOf(note);
+                if (row >= 0) put(tracks[1], row, step, length);
+            });
+            [[0, ['C5', 'Eb5', 'G5']], [8, ['C5', 'Eb5', 'Bb5']],
+                [16, ['C5', 'Eb5', 'Ab5']], [24, ['Bb4', 'D5', 'G5']]]
+                .forEach(([step, notes]) => notes.forEach(note => {
+                    const row = rowOf(note);
+                    if (row >= 0) put(tracks[2], row, step, 8);
+                }));
+            tracks[2].arp = { enabled: true, subdivision: 12, direction: 'up' };
+            return {
+                version: '1.1', bpm: 120, timeSignature: 4, globalKey: 'C', globalScale: 'minor',
+                activeTrackId: 0, tracks, drawers: [], scenes: Array(8).fill(null),
+                fxUnits: [{ id: 'fx_demo_delay', type: 'delay', params: { ...fxDefaults.delay, mix: 0.22 }, outputGain: 0.65 }]
+            };
+        }
+
+        const loadDemoButton = document.getElementById('load-demo-btn');
+        loadDemoButton.onclick = async () => {
+            if (state.isExporting || state.tracks.some(track => track.lineInRecording)) {
+                alert('Stop the current export or recording before loading the demo.');
+                return;
+            }
+            if (!confirm('Load the demo in place of the current session? You can undo this, or cancel and save your session first.')) return;
+            loadDemoButton.disabled = true;
+            loadDemoButton.textContent = 'LOADING DEMO…';
+            try {
+                const pads = getSamplerBankPads('A');
+                const samples = await Promise.all(Object.keys(demoDrumHits).map(row => loadMCP2000Sample(getPadFileName(pads[row]))));
+                if (samples.some(sample => !sample)) throw new Error('A factory drum sample could not be loaded.');
+                if (state.isExporting || state.tracks.some(track => track.lineInRecording)) {
+                    throw new Error('Stop the current export or recording and try again.');
+                }
+                if (state.isPlaying) playBtn.click();
+                pushUndo();
+                applySessionData(buildDemoBeat());
+            } catch (error) {
+                alert(`Could not load demo: ${error.message}`);
+            } finally {
+                loadDemoButton.disabled = false;
+                loadDemoButton.textContent = 'LOAD DEMO BEAT';
+            }
+        };
+
         // --- BOOTSTRAP ---
         state.fxUnits = [createFxUnit('delay'), createFxUnit('reverb')];
         state.tracks.push(createTrack('drumSet'));
@@ -8656,5 +9089,7 @@
             renderScenes();
         };
 
-        drawVisuals();
-        initLayoutObserver();
+        if (!offlineRenderFrame) {
+            drawVisuals();
+            initLayoutObserver();
+        }
