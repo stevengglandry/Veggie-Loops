@@ -20,7 +20,19 @@
     let displaySteps = [];
     let renderQueued = false;
     let playheadFrame = 0;
-    let lastPlayhead = null;
+    let lastPlayhead = [];
+    let zoom = 1;
+    let paint = null;
+    let pinch = null;
+    let paintMode = false;
+    const tools = document.createElement('div');
+    tools.className = 'mobile-grid-tools';
+    for (const [label, action] of [['−',()=>changeZoom(-1)],['+',()=>changeZoom(1)],['Paint',()=>{paintMode=!paintMode; tools.lastChild.setAttribute('aria-pressed',paintMode); stepGrid.classList.toggle('painting',paintMode);}]]) {
+        const b=document.createElement('button'); b.type='button'; b.textContent=label; b.onclick=action; tools.append(b);
+    }
+    stepGrid.before(tools);
+    function changeZoom(delta) { zoom=Math.max(0,Math.min(4,zoom+delta)); stepGrid.style.setProperty('--zoom-step',zoom*10+'px'); }
+    changeZoom(0);
 
     function fill(select, options, requested) {
         const key = JSON.stringify(options);
@@ -82,47 +94,85 @@
         const rows = template.rows.map((label, i) => [rowLabel(track, label, i), i]);
         const preferredRow = notes.get(track.id)?.lane ?? Math.max(0, track.grid.findIndex(row => row.some(stepOn)));
         fill(lanePicker, rows, preferredRow);
-        const lane = Number(lanePicker.value);
         const bars = Math.max(1, Math.min(16, Number(track.loopMultiplier) || 1));
         fill(barPicker, Array.from({ length: bars }, (_, i) => [`Bar ${i + 1}`, i]), notes.get(track.id)?.bar);
         const bar = Number(barPicker.value);
         const subdiv = track.subdiv || 4;
-        for (let beat = 0; beat < state.timeSignature; beat++) {
-            const block = document.createElement('div');
-            block.className = 'mobile-beat';
-            const label = document.createElement('span');
-            label.className = 'mobile-beat-label';
-            label.textContent = `Beat ${beat + 1}`;
-            const cells = document.createElement('div');
-            cells.className = 'mobile-beat-cells';
-            cells.style.setProperty('--step-columns', Math.min(subdiv, 4));
-            for (let sub = 0; sub < subdiv; sub++) {
-                const inBar = beat * subdiv + sub;
-                const index = bar * state.timeSignature * subdiv + inBar;
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.textContent = inBar + 1;
-                button.setAttribute('aria-label', `Step ${inBar + 1}, bar ${bar + 1}`);
-                button.setAttribute('aria-pressed', stepOn(track.grid[lane]?.[index]));
-                button.disabled = !track.grid[lane];
-                button.onclick = () => {
-                    if (!state.tracks.includes(track) || !track.grid[lane]) return;
-                    pushUndo();
-                    const old = track.grid[lane][index];
-                    const on = !stepOn(old);
-                    track.grid[lane][index] = { ...(typeof old === 'object' && old ? old : { length: 1 }), on };
-                    markTrackCellDirty(track, lane, index);
-                    updateTrackGrid(track);
-                    button.setAttribute('aria-pressed', on);
-                    info.textContent = `Step ${inBar + 1} ${on ? 'on' : 'off'}.`;
-                };
-                displaySteps.push({ button, index, lane, track });
-                cells.append(button);
-            }
-            block.append(label, cells);
-            stepGrid.append(block);
+        const count = state.timeSignature * subdiv;
+        const matrix = document.createElement('div');
+        matrix.className = 'mobile-matrix';
+        matrix.style.setProperty('--steps', count);
+        const header = document.createElement('div');
+        header.className = 'mobile-matrix-row mobile-matrix-header';
+        const corner = document.createElement('span');
+        corner.className = 'mobile-row-label';
+        corner.textContent = 'Sound';
+        header.append(corner);
+        for (let s=0;s<count;s++) {
+            const label=document.createElement('span');
+            label.textContent=s%subdiv===0 ? Math.floor(s/subdiv)+1 : '·';
+            header.append(label);
         }
+        matrix.append(header);
+        for (const [name,lane] of rows) {
+            const row=document.createElement('div');
+            row.className='mobile-matrix-row';
+            const label=document.createElement('span');
+            label.className='mobile-row-label';
+            label.textContent=name;
+            row.append(label);
+            for(let s=0;s<count;s++) {
+                const index=bar*count+s;
+                const button=document.createElement('button');
+                button.type='button';
+                button.className='mobile-cell '+(Math.floor(s/subdiv)%2?'alternate':'')+(s%subdiv===0?' beat-start':'');
+                button.setAttribute('aria-label',`${name}, step ${s+1}, bar ${bar+1}`);
+                button.setAttribute('aria-pressed',stepOn(track.grid[lane]?.[index]));
+                button.disabled=!track.grid[lane];
+                const cell={button,index,lane,track};
+                button._mobileCell=cell;
+                button.onclick=()=>{if(!paintMode) {pushUndo(); applyCell(cell,!stepOn(track.grid[lane]?.[index]));}};
+                displaySteps.push(cell);
+                row.append(button);
+            }
+            matrix.append(row);
+        }
+        stepGrid.append(matrix);
     }
+    function applyCell(cell,on) {
+        const {track,lane,index,button}=cell;
+        if(!state.tracks.includes(track)||!track.grid[lane]||stepOn(track.grid[lane][index])===on)return;
+        const old=track.grid[lane][index];
+        track.grid[lane][index]={...(typeof old==='object'&&old?old:{length:1}),on};
+        markTrackCellDirty(track,lane,index);
+        updateTrackGrid(track);
+        button.setAttribute('aria-pressed',on);
+    }
+    stepGrid.addEventListener('pointerdown',e=>{
+        if(!paintMode||!e.target._mobileCell)return;
+        e.preventDefault();
+        const cell=e.target._mobileCell;
+        pushUndo();
+        paint={id:e.pointerId,on:!stepOn(cell.track.grid[cell.lane][cell.index])};
+        stepGrid.setPointerCapture(e.pointerId);
+        applyCell(cell,paint.on);
+    });
+    stepGrid.addEventListener('pointermove',e=>{
+        if(paint?.id!==e.pointerId)return;
+        const cell=document.elementFromPoint(e.clientX,e.clientY)?._mobileCell;
+        if(cell)applyCell(cell,paint.on);
+    });
+    for(const event of ['pointerup','pointercancel','lostpointercapture'])stepGrid.addEventListener(event,()=>{paint=null;});
+    stepGrid.addEventListener('touchstart',e=>{
+        if(e.touches.length===2&&!paintMode){pinch={distance:Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY),zoom};e.preventDefault();}
+    },{passive:false});
+    stepGrid.addEventListener('touchmove',e=>{
+        if(!pinch||e.touches.length!==2)return;
+        e.preventDefault();
+        const distance=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+        zoom=pinch.zoom;changeZoom(Math.round((distance-pinch.distance)/35));
+    },{passive:false});
+    for(const event of ['touchend','touchcancel'])stepGrid.addEventListener(event,()=>{pinch=null;});
 
     function paintPads(track) {
         padGrid.replaceChildren();
@@ -178,8 +228,8 @@
     function drawPlayhead() {
         playheadFrame = 0;
         if (!state.isPlaying || !query.matches || view !== 'steps') {
-            lastPlayhead?.classList.remove('mobile-now');
-            lastPlayhead = null;
+            lastPlayhead.forEach(b=>b.classList.remove('mobile-now'));
+            lastPlayhead = [];
             return;
         }
         const first = displaySteps[0];
@@ -191,12 +241,9 @@
             const stepDuration = 60 / state.bpm / state.stepsPerBeat;
             const actual = Math.max(0, Math.floor(state.currentStep - (nextNoteTime - audioCtx.currentTime) / stepDuration));
             const localStep = Math.floor(actual / ratio) % (perBar * (track.loopMultiplier || 1));
-            const current = displaySteps.find(cell => cell.index === localStep)?.button;
-            if (current !== lastPlayhead) {
-                lastPlayhead?.classList.remove('mobile-now');
-                current?.classList.add('mobile-now');
-                lastPlayhead = current;
-            }
+            lastPlayhead.forEach(b=>b.classList.remove('mobile-now'));
+            lastPlayhead=displaySteps.filter(cell=>cell.index===localStep).map(cell=>cell.button);
+            lastPlayhead.forEach(b=>b.classList.add('mobile-now'));
             // The main scheduler may randomize on repeat.
             for (const cell of displaySteps) {
                 const on = String(stepOn(track.grid[cell.lane]?.[cell.index]));
