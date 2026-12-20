@@ -22,7 +22,11 @@ The app entry point lives in `VeggieLoops.html`, with static defaults in `Veggie
 
 ## Mobile Studio
 
-On phones, **Steps** provides touch-sized buttons for the selected track, sound, and bar. **Pads** plays the Drum Set sampler, **Scenes** saves without Shift-click and uses the same Scene Chain, and **Project** offers the demo, session files, and WAV export. The phone view edits the same session as desktop. Use a wider screen for the full rack, mixer, and patching tools.
+On phones, **Steps** shows a bar of drum lanes or piano-roll pitches. Tap a cell to toggle it, swipe to scroll, and tap a row label to audition it or change its drum sound. Choose the bar, loop length, and subdivision above the grid. **Paint** draws or erases a run of steps and **Length** stretches a note to the right. Tap the active tool again to scroll. **Focus** frees up space for the grid. On desktop, drag either edge of a synth note to resize it.
+
+**Pads** plays the Drum Set sampler, **Scenes** saves without Shift-click and uses the same Scene Chain, and **Project** adds instruments and offers the demo, session files, and WAV export. The phone view edits the same session as desktop. Use a wider screen for the full rack, mixer, and patching tools.
+
+For the cross-layout regression check, serve the app on port 4399 and run `node tests/studio-workflow.cjs` with Playwright and Edge available.
 
 Run `python tests/mobile-workflow.py` with the app served on port 49341 to smoke-test the Android layout in Chromium.
 

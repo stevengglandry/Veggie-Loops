@@ -15,14 +15,16 @@ with sync_playwright() as p:
     expect(page.locator("#mobile-studio")).to_be_visible()
     expect(page.locator("body > main")).to_be_hidden()
     assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
-    expect(page.locator("#mobile-step-grid button").first).to_be_visible()
-    assert page.locator("#mobile-step-grid button").first.bounding_box()["height"] >= 44
-    initial = page.locator("#mobile-step-grid button").first.get_attribute("aria-pressed")
-    page.locator("#mobile-step-grid button").first.tap()
-    expect(page.locator("#mobile-step-grid button").first).to_have_attribute(
+    cells = page.locator(".mobile-cell")
+    expect(cells).to_have_count(16 * 16)
+    expect(cells.first).to_be_visible()
+    assert cells.first.bounding_box()["height"] >= 44
+    initial = cells.first.get_attribute("aria-pressed")
+    cells.first.tap()
+    expect(cells.first).to_have_attribute(
         "aria-pressed", "false" if initial == "true" else "true")
     page.locator("#mobile-undo").tap()
-    expect(page.locator("#mobile-step-grid button").first).to_have_attribute("aria-pressed", initial)
+    expect(cells.first).to_have_attribute("aria-pressed", initial)
 
     page.get_by_role("button", name="Project", exact=True).tap()
     page.once("dialog", lambda dialog: dialog.accept())
@@ -30,13 +32,13 @@ with sync_playwright() as p:
     expect(page.locator("#mobile-track option")).to_have_count(3)
     page.get_by_role("button", name="Steps", exact=True).tap()
     page.locator("#mobile-bar").select_option("1")
-    second_bar = page.get_by_role("button", name="Step 2, bar 2", exact=True)
+    second_bar = page.get_by_role("button", name="KICK 01, step 2, bar 2", exact=True)
     second_bar.tap()
-    assert page.evaluate("state.tracks[0].grid[Number(document.querySelector('#mobile-lane').value)][17].on") == (
+    assert page.evaluate("state.tracks[0].grid[0][17].on") == (
         second_bar.get_attribute("aria-pressed") == "true")
     page.locator("#mobile-play").tap()
     expect(page.locator("#mobile-play")).to_have_text("Stop")
-    expect(page.locator("#mobile-step-grid .mobile-now")).to_have_count(1, timeout=6_000)
+    expect(page.locator("#mobile-step-grid .mobile-now")).to_have_count(16, timeout=6_000)
     page.locator("#mobile-play").tap()
     expect(page.locator("#mobile-play")).to_have_text("Play")
 

@@ -1231,7 +1231,9 @@
                 ? [...trackData.rowStyles]
                 : [...defaults.rowStyles];
             track.rowHeight = numberOrDefault(trackData.rowHeight, defaults.rowHeight);
-            track.grid = normalizeTrackGrid(trackData.grid, template.rows.length);
+            const savedSteps = Array.isArray(trackData.grid) ? trackData.grid.slice(0, template.rows.length)
+                .reduce((max, row) => Array.isArray(row) ? Math.max(max, row.length) : max, 256) : 256;
+            track.grid = normalizeTrackGrid(trackData.grid, template.rows.length, Math.min(2048, savedSteps));
             track.adsr = trackData.adsr ? { ...defaults.adsr, ...trackData.adsr } : (defaults.adsr ? { ...defaults.adsr } : null);
             track.adsrDefaults = defaults.adsrDefaults ? { ...defaults.adsrDefaults } : null;
             track.sidechainEnabled = boolOrDefault(trackData.sidechainEnabled, defaults.sidechainEnabled);
@@ -2089,10 +2091,14 @@
 
                 const isCurrentSelected = state.selection.notes.some(n => n.trackId === track.id && n.row === rIdx && n.step === s);
 
-                if (e.shiftKey) {
+                const rect = inner.getBoundingClientRect();
+                const edge = Math.min(6, rect.width / 4);
+                const onEdge = instrumentTypes[track.typeId].type === 'synth' &&
+                    (e.clientX - rect.left <= edge || rect.right - e.clientX <= edge);
+                pushUndo();
+                if (e.shiftKey || onEdge) {
                     isDraggingPip = false;
                     e.preventDefault();
-                    const rect = inner.getBoundingClientRect();
                     const currentNl = typeof track.grid[rIdx][s] === 'object' ? track.grid[rIdx][s].length : 1.0;
                     const cellW = rect.width / currentNl;
                     const startX = e.clientX;
@@ -3649,6 +3655,21 @@
             return panel;
         }
 
+        const loopSizes = [1, 2, 3, 4, 8, 16];
+        const gridRates = [
+            [0.25, '1/1'], [0.5, '1/2'], [1, '1/4'], [1.5, '1/4T'], [0.666, '1/4D'],
+            [2, '1/8'], [3, '1/8T'], [1.333, '1/8D'], [4, '1/16'], [6, '1/16T'], [8, '1/32']
+        ];
+
+        function changeGridTiming(track, key, value) {
+            if (track[key] === value) return;
+            pushUndo();
+            track[key] = value;
+            track.gridCells = null;
+            trackElementCache.delete(track.id);
+            renderTracks();
+        }
+
         function createTrackEl(track, index) {
             const template = instrumentTypes[track.typeId];
             const trackEl = document.createElement('div');
@@ -3714,7 +3735,7 @@
             select.setAttribute('data-tooltip-title', 'Instrument Type');
             select.setAttribute('data-tooltip', 'Change the core synthesis engine or drum kit for this track.');
             Object.keys(instrumentTypes).forEach(key => {
-                const opt = document.createElement('option'); opt.value = key; opt.textContent = instrumentTypes[key].name;
+                const opt = document.createElement('option'); opt.value = key; opt.textContent = instrumentTypes[key].name.toUpperCase();
                 if (key === track.typeId) opt.selected = true;
                 select.appendChild(opt);
             });
@@ -3937,13 +3958,12 @@
             const loopGroup = document.createElement('div'); loopGroup.className = 'slider-group';
             loopGroup.setAttribute('data-tooltip-title', 'Loop Multiplier');
             loopGroup.setAttribute('data-tooltip', 'Sets how many bars this track pattern spans before repeating.');
-            const multipliers = [1, 2, 3, 4, 8, 16];
             const loopSelect = document.createElement('select');
             loopSelect.dataset.control = 'track-loop';
             loopSelect.setAttribute('data-tooltip-title', 'Loop Multiplier');
             loopSelect.setAttribute('data-tooltip', 'Choose the track loop length multiplier, from 1x up to 16x.');
             loopSelect.style.cssText = 'width:45px; font-size:0.55rem; background:var(--surface); color:var(--text-main); border:1px solid var(--glass-border); border-radius:3px;';
-            multipliers.forEach(m => {
+            loopSizes.forEach(m => {
                 const opt = document.createElement('option');
                 opt.value = m;
                 opt.textContent = m + 'x';
@@ -3952,12 +3972,7 @@
             });
             loopSelect.onclick = (e) => e.stopPropagation();
             loopSelect.onchange = (e) => {
-                const nextMultiplier = parseInt(e.target.value, 10);
-                if (track.loopMultiplier === nextMultiplier) return;
-                track.loopMultiplier = nextMultiplier;
-                track.gridCells = null;
-                trackElementCache.delete(track.id);
-                renderTracks();
+                changeGridTiming(track, 'loopMultiplier', Number(e.target.value));
             };
 
             const loopLabel = document.createElement('span');
@@ -3972,28 +3987,17 @@
             subdivSelect.setAttribute('data-tooltip-title', 'Step Subdivision');
             subdivSelect.setAttribute('data-tooltip', 'Choose the rhythmic grid resolution for this track, including straight, triplet, and dotted values.');
             subdivSelect.style.cssText = 'width:45px; font-size:0.55rem; background:var(--surface); color:var(--text-main); border:1px solid var(--glass-border); border-radius:3px;';
-            const subdivOptions = [
-                { val: '0.25', text: '1/1' }, { val: '0.5', text: '1/2' }, { val: '1', text: '1/4' },
-                { val: '1.5', text: '1/4T' }, { val: '0.666', text: '1/4D' }, { val: '2', text: '1/8' },
-                { val: '3', text: '1/8T' }, { val: '1.333', text: '1/8D' }, { val: '4', text: '1/16' },
-                { val: '6', text: '1/16T' }, { val: '8', text: '1/32' }
-            ];
-            subdivOptions.forEach(optData => {
+            gridRates.forEach(([value, label]) => {
                 const opt = document.createElement('option');
-                opt.value = optData.val;
-                opt.textContent = optData.text;
+                opt.value = value;
+                opt.textContent = label;
                 subdivSelect.appendChild(opt);
             });
 
             subdivSelect.onclick = (e) => e.stopPropagation();
             subdivSelect.value = track.subdiv || 4;
             subdivSelect.onchange = (e) => {
-                const nextSubdiv = parseFloat(e.target.value);
-                if ((track.subdiv || 4) === nextSubdiv) return;
-                track.subdiv = nextSubdiv;
-                track.gridCells = null;
-                trackElementCache.delete(track.id);
-                renderTracks();
+                changeGridTiming(track, 'subdiv', Number(e.target.value));
             };
 
             const randStyleSelect = document.createElement('select'); randStyleSelect.style.cssText = 'width: 55px; font-size: 0.55rem;';
@@ -4399,6 +4403,24 @@
             if (!track.minimized && template.type === 'audio') track.gridCells = [];
             if (!track.minimized && template.type !== 'audio') {
                 const gridCont = document.createElement('div'); gridCont.className = 'grid-container';
+                const currentTrackSubdiv = track.subdiv || 4;
+                const perBar = Math.round(state.timeSignature * currentTrackSubdiv);
+                const trackSteps = (track.loopMultiplier || 1) * perBar;
+                const ruler = document.createElement('div');
+                ruler.className = 'beat-ruler';
+                const corner = document.createElement('strong');
+                corner.textContent = template.type === 'drum' ? 'SOUND' : 'NOTE';
+                const labelWidth = template.type === 'synth' ? 40 : track.typeId === 'drumSet' ? 180 : 116;
+                corner.style.width = labelWidth + 'px';
+                gridCont.style.setProperty('--grid-min', (labelWidth + trackSteps * 14) + 'px');
+                ruler.append(corner);
+                for (let s = 0; s < trackSteps; s++) {
+                    const tick = document.createElement('span');
+                    tick.textContent = s % perBar === 0 ? (1 + Math.floor(s / perBar)) + '.1'
+                        : Number.isInteger((s % perBar) / currentTrackSubdiv) ? 1 + (s % perBar) / currentTrackSubdiv : '·';
+                    ruler.append(tick);
+                }
+                gridCont.append(ruler);
                 track.gridCells = [];
                 template.rows.forEach((rowName, rIdx) => {
                     const rowEl = document.createElement('div'); rowEl.className = 'grid-row';
@@ -4478,8 +4500,6 @@
                         rowControls.append(drumSelect, variantSelect);
                         rowEl.appendChild(rowControls);
                     }
-                    const currentTrackSubdiv = track.subdiv || 4;
-                    const trackSteps = (track.loopMultiplier || 1) * Math.round(state.timeSignature * currentTrackSubdiv);
                     for (let s = 0; s < trackSteps; s++) {
                         const isLight = Math.floor(s / currentTrackSubdiv) % 2 !== 0;
                         const step = document.createElement('div'); step.className = `step ${isLight ? 'light-beat' : ''}`;
@@ -4523,81 +4543,9 @@
         }
 
         function renderStepCell(step, track, rIdx, s) {
-            const sd = track.grid[rIdx][s];
-            const isOn = typeof sd === 'object' ? sd.on : !!sd;
-            const nl = typeof sd === 'object' ? sd.length : 1.0;
-            const isSelected = state.selection.notes.some(n => n.trackId === track.id && n.row === rIdx && n.step === s);
-            step.textContent = '';
-            if (isOn) {
-                const inner = document.createElement('div');
-                inner.className = 'step-inner' + (isSelected ? ' selected' : '');
-                inner.style.width = `calc(${nl * 100}% + ${(nl - 1) * 2}px)`;
-                inner.onmousedown = (e) => {
-                    if (isPatching) return;
-                    e.stopPropagation();
-                    if (e.shiftKey) {
-                        isDraggingPip = false; e.preventDefault();
-                        const rect = inner.getBoundingClientRect(); const cellW = rect.width / nl;
-                        const startX = e.clientX;
-                        const originalStep = s;
-                        const originalLength = nl;
-                        const originalEnd = originalStep + originalLength;
-                        const maxStep = track.grid[rIdx].length - 1;
-                        const clickXRelative = e.clientX - rect.left;
-                        const isDraggingStart = clickXRelative <= rect.width / 2;
-
-                        const onMove = (me) => {
-                            const dx = me.clientX - startX;
-                            const rawDeltaSteps = dx / cellW;
-                            const deltaSteps = Math.round(rawDeltaSteps);
-                            const lengthDelta = Math.round(rawDeltaSteps * 4) / 4;
-                            const oldData = track.grid[rIdx][s];
-                            const noteData = (typeof oldData === 'object' && oldData) ? { ...oldData } : { on: true, length: originalLength };
-
-                            if (isDraggingStart) {
-                                const latestStart = Math.max(0, Math.min(maxStep, Math.floor(originalEnd - 0.25)));
-                                const newStep = Math.max(0, Math.min(latestStart, originalStep + deltaSteps));
-                                const newLen = Math.max(0.25, originalEnd - newStep);
-                                if (newStep !== s) {
-                                    track.grid[rIdx][s] = { on: false, length: 1.0 };
-                                    markTrackCellDirty(track, rIdx, s);
-                                }
-                                track.grid[rIdx][newStep] = { ...noteData, on: true, length: newLen };
-                                markTrackCellDirty(track, rIdx, newStep);
-                                s = newStep;
-                            } else {
-                                track.grid[rIdx][s] = { ...noteData, on: true, length: Math.max(0.25, originalLength + lengthDelta) };
-                                markTrackCellDirty(track, rIdx, s);
-                            }
-                            scheduleTrackGridUpdate(track);
-                        };
-                        const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
-                        window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
-                    } else if (isSelected) {
-                        state.dragSelection.active = true; state.dragSelection.startStep = s; state.dragSelection.startRow = rIdx; state.dragSelection.trackId = track.id;
-                        const initialNotes = state.selection.notes.map(n => { const tr = state.lookup.tracks.get(n.trackId); return { ...n, data: JSON.parse(JSON.stringify(tr.grid[n.row][n.step])) }; });
-                        const onMove = (me) => {
-                            if (!state.hoveredGrid) return;
-                            const ds = state.hoveredGrid.step - state.dragSelection.startStep; const dr = state.hoveredGrid.row - state.dragSelection.startRow;
-                            if (ds === 0 && dr === 0) return;
-                            initialNotes.forEach(n => { const tr = state.lookup.tracks.get(n.trackId); tr.grid[n.row][n.step] = { on: false, length: 1.0 }; markTrackCellDirty(tr, n.row, n.step); });
-                            const newSelection = [];
-                            initialNotes.forEach(n => {
-                                const tr = state.lookup.tracks.get(n.trackId); const nr = n.row + dr; const ns = n.step + ds;
-                                if (tr.grid[nr] && ns >= 0 && ns < 256) { tr.grid[nr][ns] = n.data; markTrackCellDirty(tr, nr, ns); newSelection.push({ trackId: n.trackId, row: nr, step: ns }); }
-                            });
-                            state.selection.notes = newSelection; state.dragSelection.startStep += ds; state.dragSelection.startRow += dr;
-                            const affectedTracks = new Set(initialNotes.map(n => n.trackId).concat(newSelection.map(n => n.trackId)));
-                            affectedTracks.forEach(trackId => scheduleTrackGridUpdate(state.lookup.tracks.get(trackId)));
-                        };
-                        const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
-                        window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
-                    } else {
-                        dragDrawMode = false; track.grid[rIdx][s] = { on: false, length: 1.0 }; markTrackCellDirty(track, rIdx, s); updateTrackGrid(track);
-                    }
-                };
-                step.appendChild(inner);
-            }
+            const data = track.grid[rIdx][s];
+            step.replaceChildren();
+            if (data?.on ?? data === true) step.appendChild(createStepInner(track, rIdx, s));
         }
         function drawSamplerWaveform(sc, track) {
             const dpr = window.devicePixelRatio || 1;
@@ -8134,7 +8082,8 @@
             pushUndo();
             state.timeSignature = parseInt(e.target.value);
             state.tracks.forEach(t => {
-                t.grid = t.grid.map(row => { const nr = Array(64).fill(false); for (let i = 0; i < Math.min(row.length, state.totalSteps); i++) nr[i] = row[i]; return nr; });
+                // The meter changes the visible bar boundaries, not the stored notes.
+                trackElementCache.delete(t.id);
             });
             renderTracks();
             renderBeatCounter();

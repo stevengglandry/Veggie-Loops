@@ -5,7 +5,6 @@
     const byId = id => document.getElementById(id);
     const studio = byId('mobile-studio');
     const trackPicker = byId('mobile-track');
-    const lanePicker = byId('mobile-lane');
     const barPicker = byId('mobile-bar');
     const stepGrid = byId('mobile-step-grid');
     const padGrid = byId('mobile-pad-grid');
@@ -24,15 +23,55 @@
     let zoom = 1;
     let paint = null;
     let pinch = null;
-    let paintMode = false;
-    const tools = document.createElement('div');
-    tools.className = 'mobile-grid-tools';
-    for (const [label, action] of [['−',()=>changeZoom(-1)],['+',()=>changeZoom(1)],['Paint',()=>{paintMode=!paintMode; tools.lastChild.setAttribute('aria-pressed',paintMode); stepGrid.classList.toggle('painting',paintMode);}]]) {
-        const b=document.createElement('button'); b.type='button'; b.textContent=label; b.onclick=action; tools.append(b);
+    let mode = 'tap';
+    let voiceLane = null;
+    const voice = byId('mobile-voice');
+    const loop = byId('mobile-loop');
+    const rate = byId('mobile-subdiv');
+    const info = byId('mobile-step-info');
+    const focus = byId('mobile-focus');
+    function changeZoom(delta) {
+        zoom = Math.max(0, Math.min(4, zoom + delta));
+        stepGrid.style.setProperty('--cell-width', [22, 40, 50, 62, 76][zoom] + 'px');
+        byId('mobile-zoom-out').disabled = zoom === 0;
+        byId('mobile-zoom-in').disabled = zoom === 4;
     }
-    stepGrid.before(tools);
-    function changeZoom(delta) { zoom=Math.max(0,Math.min(4,zoom+delta)); stepGrid.style.setProperty('--zoom-step',zoom*10+'px'); }
+    byId('mobile-zoom-out').onclick = () => changeZoom(-1);
+    byId('mobile-zoom-in').onclick = () => changeZoom(1);
     changeZoom(0);
+    for (const tool of ['paint', 'length']) {
+        byId('mobile-' + tool).onclick = () => {
+            mode = mode === tool ? 'tap' : tool;
+            for (const name of ['paint', 'length']) byId('mobile-' + name).setAttribute('aria-pressed', mode === name);
+            stepGrid.classList.toggle('painting', mode !== 'tap');
+            showHint();
+        };
+    }
+    function showHint() {
+        info.textContent = mode === 'length' ? 'Drag right from a note to set its length. Tap for one step.'
+            : mode === 'paint' ? 'Drag to draw or erase. Turn Paint off to scroll.'
+            : 'Tap a step to toggle. Tap a row to hear it. Swipe to scroll.';
+    }
+    focus.onclick = () => {
+        const active = studio.classList.toggle('focused');
+        focus.setAttribute('aria-pressed', active);
+        focus.textContent = active ? 'Exit' : 'Focus';
+    };
+    loop.onchange = () => changeGridTiming(selectedTrack(), 'loopMultiplier', Number(loop.value));
+    rate.onchange = () => changeGridTiming(selectedTrack(), 'subdiv', Number(rate.value));
+    const instrument = byId('mobile-instrument');
+    fill(instrument, Object.entries(instrumentTypes).filter(([, item]) => item.type !== 'audio')
+        .map(([id, item]) => [item.name.toUpperCase(), id]), 'synthwave');
+    byId('mobile-add').onclick = () => {
+        pushUndo();
+        const track = createTrack(instrument.value);
+        state.tracks.push(track);
+        refreshLookupMap();
+        setTrack(track);
+        view = 'steps';
+        renderTracks();
+        render();
+    };
 
     function fill(select, options, requested) {
         const key = JSON.stringify(options);
@@ -61,6 +100,8 @@
     }
 
     function setTrack(track) {
+        voiceLane = null;
+        stepGrid.scrollTo(0, 0);
         trackId = track.id;
         state.activeTrackId = state.tracks.indexOf(track);
     }
@@ -75,30 +116,61 @@
     function stepOn(step) { return !!(typeof step === 'object' ? step?.on : step); }
 
     function rowLabel(track, label, index) {
+        if (instrumentTypes[track.typeId].type !== 'drum') return label;
         return track.typeId === 'drumSet' && isSamplerDrumVariant(track, index)
-            ? getSamplerRowLabel(track, index) : label;
+            ? getSamplerRowLabel(track, index) : getTrackRowDrumName(track, index);
+    }
+
+    function showVoice(track) {
+        voice.hidden = voiceLane === null || !track || instrumentTypes[track.typeId].type !== 'drum';
+        if (voice.hidden) return;
+        const name = getTrackRowDrumName(track, voiceLane);
+        fill(byId('mobile-drum'), drumTypeNames.map(n => [n, n]), name);
+        fill(byId('mobile-style'), (drumStyles[name] || ['Default']).map((n,i) => [n,i]), getTrackRowVariantIndex(track, voiceLane));
+    }
+    byId('mobile-done').onclick = () => { voiceLane = null; paintSteps(selectedTrack()); };
+    for (const id of ['mobile-drum', 'mobile-style']) {
+        byId(id).onchange = () => {
+            const track = selectedTrack();
+            editTrack(track, () => {
+                track.rowDrums[voiceLane] = byId('mobile-drum').value;
+                track.rowStyles[voiceLane] = id === 'mobile-drum' ? 0 : Number(byId(id).value);
+                trackElementCache.delete(track.id);
+            });
+            noteOn(track, voiceLane, audioCtx.currentTime, { length: 1 });
+        };
+    }
+    function refreshCell(cell) {
+        const {track, lane, index, button, remaining} = cell;
+        const step = track.grid[lane]?.[index];
+        const on = stepOn(step);
+        const length = on ? Math.min(remaining, step.length || 1) : 0;
+        if (cell.length === length) return;
+        cell.length = length;
+        button.setAttribute('aria-pressed', on);
+        button.style.setProperty('--gate', length);
     }
 
     function paintSteps(track) {
         displaySteps = [];
+        const {scrollLeft, scrollTop} = stepGrid;
         stepGrid.replaceChildren();
-        const info = byId('mobile-step-info');
+        showVoice(track);
+        fill(loop, track ? loopSizes.map(n => [n + '×', n]) : [], track?.loopMultiplier);
+        fill(rate, track ? gridRates.map(([value, label]) => [label, value]) : [], track?.subdiv);
         if (!track) {
-            fill(lanePicker, [], '');
             fill(barPicker, [], '');
             info.textContent = 'This session has no sequenced instrument tracks.';
             return;
         }
-        info.textContent = '';
+        showHint();
         const template = instrumentTypes[track.typeId];
         const rows = template.rows.map((label, i) => [rowLabel(track, label, i), i]);
-        const preferredRow = notes.get(track.id)?.lane ?? Math.max(0, track.grid.findIndex(row => row.some(stepOn)));
-        fill(lanePicker, rows, preferredRow);
         const bars = Math.max(1, Math.min(16, Number(track.loopMultiplier) || 1));
         fill(barPicker, Array.from({ length: bars }, (_, i) => [`Bar ${i + 1}`, i]), notes.get(track.id)?.bar);
         const bar = Number(barPicker.value);
         const subdiv = track.subdiv || 4;
-        const count = state.timeSignature * subdiv;
+        const count = Math.round(state.timeSignature * subdiv);
         const matrix = document.createElement('div');
         matrix.className = 'mobile-matrix';
         matrix.style.setProperty('--steps', count);
@@ -106,7 +178,7 @@
         header.className = 'mobile-matrix-row mobile-matrix-header';
         const corner = document.createElement('span');
         corner.className = 'mobile-row-label';
-        corner.textContent = 'Sound';
+        corner.textContent = template.type === 'drum' ? 'Sound' : 'Note';
         header.append(corner);
         for (let s=0;s<count;s++) {
             const label=document.createElement('span');
@@ -117,9 +189,19 @@
         for (const [name,lane] of rows) {
             const row=document.createElement('div');
             row.className='mobile-matrix-row';
-            const label=document.createElement('span');
+            const label=document.createElement('button');
             label.className='mobile-row-label';
             label.textContent=name;
+            label.classList.toggle('sharp', template.type === 'synth' && name.includes('#'));
+            label.setAttribute('aria-pressed', lane === voiceLane && !voice.hidden);
+            label.onclick = async () => {
+                if (template.type === 'drum') {
+                    voiceLane = lane === voiceLane ? null : lane;
+                    paintSteps(track);
+                }
+                if (audioCtx.state !== 'running') await audioCtx.resume();
+                if (state.tracks.includes(track)) noteOn(track, lane, audioCtx.currentTime, { length: 1 });
+            };
             row.append(label);
             for(let s=0;s<count;s++) {
                 const index=bar*count+s;
@@ -127,44 +209,61 @@
                 button.type='button';
                 button.className='mobile-cell '+(Math.floor(s/subdiv)%2?'alternate':'')+(s%subdiv===0?' beat-start':'');
                 button.setAttribute('aria-label',`${name}, step ${s+1}, bar ${bar+1}`);
-                button.setAttribute('aria-pressed',stepOn(track.grid[lane]?.[index]));
                 button.disabled=!track.grid[lane];
-                const cell={button,index,lane,track};
+                const cell={button,index,lane,track,remaining:count-s,offset:displaySteps.length};
+                refreshCell(cell);
                 button._mobileCell=cell;
-                button.onclick=()=>{if(!paintMode) {pushUndo(); applyCell(cell,!stepOn(track.grid[lane]?.[index]));}};
+                button.onclick=()=>{if(mode === 'tap') {pushUndo(); applyCell(cell,!stepOn(track.grid[lane]?.[index]));}};
                 displaySteps.push(cell);
                 row.append(button);
             }
             matrix.append(row);
         }
         stepGrid.append(matrix);
+        stepGrid.scrollTo(scrollLeft, scrollTop);
     }
-    function applyCell(cell,on) {
-        const {track,lane,index,button}=cell;
-        if(!state.tracks.includes(track)||!track.grid[lane]||stepOn(track.grid[lane][index])===on)return;
-        const old=track.grid[lane][index];
-        track.grid[lane][index]={...(typeof old==='object'&&old?old:{length:1}),on};
-        markTrackCellDirty(track,lane,index);
-        updateTrackGrid(track);
-        button.setAttribute('aria-pressed',on);
+    function applyCell(cell, on, length = 1) {
+        const {track, lane, index} = cell;
+        if (!state.tracks.includes(track) || !track.grid[lane]) return;
+        const old = track.grid[lane][index];
+        if (stepOn(old) === on && (!on || (old.length || 1) === length)) return;
+        track.grid[lane][index] = { ...(old || {}), on, length };
+        markTrackCellDirty(track, lane, index);
+        scheduleTrackGridUpdate(track);
+        refreshCell(cell);
     }
-    stepGrid.addEventListener('pointerdown',e=>{
-        if(!paintMode||!e.target._mobileCell)return;
+    stepGrid.addEventListener('pointerdown', e => {
+        const cell = e.target._mobileCell;
+        if (mode === 'tap' || !cell || paint || e.button !== 0) return;
         e.preventDefault();
-        const cell=e.target._mobileCell;
         pushUndo();
-        paint={id:e.pointerId,on:!stepOn(cell.track.grid[cell.lane][cell.index])};
+        paint = { id: e.pointerId, cell, last: cell, on: mode === 'length' || !cell.length };
         stepGrid.setPointerCapture(e.pointerId);
-        applyCell(cell,paint.on);
+        applyCell(cell, paint.on);
     });
-    stepGrid.addEventListener('pointermove',e=>{
-        if(paint?.id!==e.pointerId)return;
-        const cell=document.elementFromPoint(e.clientX,e.clientY)?._mobileCell;
-        if(cell)applyCell(cell,paint.on);
+    stepGrid.addEventListener('pointermove', e => {
+        if (paint?.id !== e.pointerId) return;
+        const target = document.elementFromPoint(e.clientX, e.clientY)?._mobileCell;
+        if (!target || target === paint.last) return;
+        if (mode === 'length') {
+            applyCell(paint.cell, true, Math.max(1, target.index - paint.cell.index + 1));
+        } else {
+            const last = paint.last;
+            if (target.lane === last.lane) {
+                const dir = Math.sign(target.index - last.index);
+                for (let i = last.index + dir; i !== target.index; i += dir) {
+                    applyCell(displaySteps[last.offset + i - last.index], paint.on);
+                }
+            }
+            applyCell(target, paint.on);
+        }
+        paint.last = target;
     });
-    for(const event of ['pointerup','pointercancel','lostpointercapture'])stepGrid.addEventListener(event,()=>{paint=null;});
+    for (const event of ['pointerup','pointercancel','lostpointercapture']) {
+        stepGrid.addEventListener(event, e => { if (paint?.id === e.pointerId) paint = null; });
+    }
     stepGrid.addEventListener('touchstart',e=>{
-        if(e.touches.length===2&&!paintMode){pinch={distance:Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY),zoom};e.preventDefault();}
+        if(e.touches.length===2 && mode === 'tap'){pinch={distance:Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY),zoom};e.preventDefault();}
     },{passive:false});
     stepGrid.addEventListener('touchmove',e=>{
         if(!pinch||e.touches.length!==2)return;
@@ -241,13 +340,11 @@
             const stepDuration = 60 / state.bpm / state.stepsPerBeat;
             const actual = Math.max(0, Math.floor(state.currentStep - (nextNoteTime - audioCtx.currentTime) / stepDuration));
             const localStep = Math.floor(actual / ratio) % (perBar * (track.loopMultiplier || 1));
-            lastPlayhead.forEach(b=>b.classList.remove('mobile-now'));
-            lastPlayhead=displaySteps.filter(cell=>cell.index===localStep).map(cell=>cell.button);
-            lastPlayhead.forEach(b=>b.classList.add('mobile-now'));
-            // The main scheduler may randomize on repeat.
-            for (const cell of displaySteps) {
-                const on = String(stepOn(track.grid[cell.lane]?.[cell.index]));
-                if (cell.button.getAttribute('aria-pressed') !== on) cell.button.setAttribute('aria-pressed', on);
+            if (lastPlayhead[0]?._mobileCell.index !== localStep || !lastPlayhead[0]?.isConnected) {
+                lastPlayhead.forEach(b=>b.classList.remove('mobile-now'));
+                lastPlayhead=displaySteps.filter(cell=>cell.index===localStep).map(cell=>cell.button);
+                lastPlayhead.forEach(b=>b.classList.add('mobile-now'));
+                if (track.randOnLoop || state.isRecording) displaySteps.forEach(refreshCell);
             }
         }
         playheadFrame = requestAnimationFrame(drawPlayhead);
@@ -265,9 +362,9 @@
         const track = selectedTrack();
         const showTrack = view === 'steps';
         byId('mobile-track-line').hidden = !showTrack;
+        fill(trackPicker, playableTracks().map((item, i) =>
+            [`${i + 1}. ${instrumentTypes[item.typeId].name}`, item.id]), track?.id);
         if (showTrack) {
-            fill(trackPicker, playableTracks().map((item, i) =>
-                [`${i + 1}. ${instrumentTypes[item.typeId].name}`, item.id]), track?.id);
             byId('mobile-mute').disabled = !track;
             byId('mobile-solo').disabled = !track;
             byId('mobile-mute').setAttribute('aria-pressed', !!track?.muted);
@@ -299,12 +396,11 @@
         if (track) setTrack(track);
         render();
     };
-    function savePosition() {
+    barPicker.onchange = () => {
         const track = selectedTrack();
-        if (track) notes.set(track.id, { lane: Number(lanePicker.value), bar: Number(barPicker.value) });
+        if (track) notes.set(track.id, { bar: Number(barPicker.value) });
         paintSteps(track);
-    }
-    lanePicker.onchange = barPicker.onchange = savePosition;
+    };
     byId('mobile-undo').onclick = () => { undo(); render(); };
     byId('mobile-mute').onclick = () => {
         const track = selectedTrack();

@@ -114,16 +114,28 @@
         </div>
         <div class="mobile-content">
             <div id="mobile-track-line">
-                <label>Track <select id="mobile-track"></select></label>
+                <select id="mobile-track" aria-label="Track"></select>
                 <button id="mobile-mute" type="button" aria-pressed="false">Mute</button>
                 <button id="mobile-solo" type="button" aria-pressed="false">Solo</button>
             </div>
             <section id="mobile-steps" class="mobile-pane" aria-label="Step sequencer">
-                <div class="mobile-pane-heading"><div><div class="mobile-kicker">EDIT PATTERN</div><h2>Step sequencer</h2></div><button id="mobile-undo" type="button">Undo</button></div>
-                <p class="mobile-help">Pick a sound or note, then tap steps to turn them on or off.</p>
-                <div class="mobile-fields">
-                    <label>Sound / note <select id="mobile-lane"></select></label>
-                    <label>Bar <select id="mobile-bar"></select></label>
+                <div class="mobile-timing">
+                    <select id="mobile-bar" aria-label="Edit bar"></select>
+                    <select id="mobile-loop" aria-label="Loop length"></select>
+                    <select id="mobile-subdiv" aria-label="Step subdivision"></select>
+                    <button id="mobile-undo" type="button">Undo</button>
+                </div>
+                <div class="mobile-grid-tools">
+                    <button id="mobile-zoom-out" aria-label="Zoom out">−</button>
+                    <button id="mobile-zoom-in" aria-label="Zoom in">+</button>
+                    <button id="mobile-paint" aria-pressed="false">Paint</button>
+                    <button id="mobile-length" aria-pressed="false">Length</button>
+                    <button id="mobile-focus" aria-pressed="false">Focus</button>
+                </div>
+                <div id="mobile-voice" hidden>
+                    <select id="mobile-drum" aria-label="Drum sound"></select>
+                    <select id="mobile-style" aria-label="Drum variant"></select>
+                    <button id="mobile-done">Done</button>
                 </div>
                 <div id="mobile-step-grid" aria-label="Steps for the selected bar"></div>
                 <p id="mobile-step-info" class="mobile-help" role="status"></p>
@@ -146,7 +158,10 @@
             </section>
             <section id="mobile-project" class="mobile-pane" aria-label="Project" hidden>
                 <div class="mobile-kicker">SESSION</div><h2>Project</h2>
-                <p class="mobile-help">Try a beat, keep your edits, or export the current loop.</p>
+                <div class="mobile-fields">
+                    <label>Instrument <select id="mobile-instrument"></select></label>
+                    <button id="mobile-add">Add track</button>
+                </div>
                 <div class="mobile-project-actions">
                     <button type="button" data-mobile-action="load-demo-btn">Load demo beat</button>
                     <button type="button" data-mobile-action="wav-export-btn">Export loop WAV</button>
