@@ -79,6 +79,9 @@
     #mobile-studio label select { width: 100%; }
     .mobile-fields { grid-template-columns: minmax(0, 2fr) minmax(60px, 1fr); }
     #mobile-scenes .mobile-fields { grid-template-columns: minmax(0, 1fr) auto auto; }
+    #scene-chain .arrangement-drop-slot { display: none; }
+    #scene-chain #arrangement-map { flex-basis: 100%; }
+    #mobile-pad-rec { width: 100%; margin-top: 8px; }
 
     #mobile-studio #mobile-track-line { margin-bottom: 6px; }
     #mobile-pad-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
@@ -98,7 +101,10 @@
     #mobile-steps { padding: 5px; border-radius: 8px; }
     .mobile-timing, .mobile-grid-tools, #mobile-voice { display: grid; gap: 4px; margin-bottom: 5px; }
     .mobile-timing { grid-template-columns: 1.2fr .85fr 1.22fr 1fr; }
-    .mobile-grid-tools { grid-template-columns: 42px 42px repeat(3, 1fr); }
+    .mobile-grid-tools { grid-template-columns: 38px 38px 1fr 1.25fr .8fr 1fr; }
+    #mobile-steps .mobile-grid-tools button { font-size: clamp(12px, 3.5vw, 14px); }
+    #mobile-voice .track-scale { grid-column: span 2; padding: 0; min-width: 0; }
+    #mobile-voice .track-scale select { flex: 1 1 0; font-size: 13px; }
     #mobile-voice { grid-template-columns: 1fr 1fr auto; }
     #mobile-steps :is(button, select) { min-height: 40px; padding: 3px; border-radius: 5px; }
     #mobile-steps .mobile-grid-tools button:nth-child(-n+2) { font-size: 21px; }
@@ -142,6 +148,7 @@
         inset: 2px auto 2px 0; border-radius: 3px;
         width: calc((100% + 4px) * var(--gate) - 4px);
         background: #65f0e6; box-shadow: inset 3px 0 #13ada4;
+        opacity: var(--velocity);
     }
     #mobile-step-grid .mobile-cell.mobile-now::after {
         content: ''; position: absolute; z-index: 2; pointer-events: none;

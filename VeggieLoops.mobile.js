@@ -43,16 +43,18 @@
     byId('mobile-zoom-out').onclick = () => changeZoom(-1);
     byId('mobile-zoom-in').onclick = () => changeZoom(1);
     changeZoom(0);
-    for (const tool of ['paint', 'length']) {
+    const editTools = ['paint', 'length', 'velocity'];
+    for (const tool of editTools) {
         byId('mobile-' + tool).onclick = () => {
             mode = mode === tool ? 'tap' : tool;
-            for (const name of ['paint', 'length']) byId('mobile-' + name).setAttribute('aria-pressed', mode === name);
+            for (const name of editTools) byId('mobile-' + name).setAttribute('aria-pressed', mode === name);
             stepGrid.classList.toggle('painting', mode !== 'tap');
             showHint();
         };
     }
     function showHint() {
         info.textContent = mode === 'length' ? 'Drag right from a note to set its length. Tap for one step.'
+            : mode === 'velocity' ? 'Drag up or down on a note to change its volume.'
             : mode === 'paint' ? 'Drag to draw or erase. Turn Paint off to scroll.'
             : 'Tap a step to toggle. Tap a row to hear it. Swipe to scroll.';
     }
@@ -126,8 +128,15 @@
     }
 
     function showVoice(track) {
-        voice.hidden = voiceLane === null || !track || instrumentTypes[track.typeId].type !== 'drum';
+        voice.hidden = voiceLane === null || !track;
+        voice.querySelector('.track-scale')?.remove();
         if (voice.hidden) return;
+        const melodic = instrumentTypes[track.typeId].type === 'synth';
+        byId('mobile-drum').hidden = byId('mobile-style').hidden = melodic;
+        if (melodic) {
+            voice.prepend(createScaleControls(track));
+            return;
+        }
         const name = getTrackRowDrumName(track, voiceLane);
         fill(byId('mobile-drum'), drumTypeNames.map(n => [n, n]), name);
         fill(byId('mobile-style'), (drumStyles[name] || ['Default']).map((n,i) => [n,i]), getTrackRowVariantIndex(track, voiceLane));
@@ -149,7 +158,10 @@
         const step = track.grid[lane]?.[index];
         const on = stepOn(step);
         const length = on ? Math.min(remaining, step.length || 1) : 0;
-        if (cell.length === length) return;
+        const velocity = noteVelocity(step);
+        if (cell.length === length && cell.velocity === velocity) return;
+        cell.velocity = velocity;
+        button.style.setProperty('--velocity', velocity);
         cell.length = length;
         button.setAttribute('aria-pressed', on);
         button.style.setProperty('--gate', length);
@@ -169,7 +181,7 @@
         }
         showHint();
         const template = instrumentTypes[track.typeId];
-        const rows = template.rows.map((label, i) => [rowLabel(track, label, i), i]);
+        const rows = getTrackRows(track).map((label, i) => [rowLabel(track, label, i), i]);
         const bars = Math.max(1, Math.min(16, Number(track.loopMultiplier) || 1));
         fill(barPicker, Array.from({ length: bars }, (_, i) => [`Bar ${i + 1}`, i]), notes.get(track.id)?.bar);
         const bar = Number(barPicker.value);
@@ -199,10 +211,8 @@
             label.classList.toggle('sharp', template.type === 'synth' && name.includes('#'));
             label.setAttribute('aria-pressed', lane === voiceLane && !voice.hidden);
             label.onclick = async () => {
-                if (template.type === 'drum') {
-                    voiceLane = lane === voiceLane ? null : lane;
-                    paintSteps(track);
-                }
+                voiceLane = lane === voiceLane ? null : lane;
+                paintSteps(track);
                 if (audioCtx.state !== 'running') await audioCtx.resume();
                 if (state.tracks.includes(track)) noteOn(track, lane, audioCtx.currentTime, { length: 1 });
             };
@@ -240,13 +250,22 @@
         const cell = e.target._mobileCell;
         if (mode === 'tap' || !cell || paint || e.button !== 0) return;
         e.preventDefault();
+        if (mode === 'velocity' && !cell.length) return;
         pushUndo();
-        paint = { id: e.pointerId, cell, last: cell, on: mode === 'length' || !cell.length };
+        paint = { id: e.pointerId, cell, last: cell, on: mode === 'length' || !cell.length,
+            startY:e.clientY, velocity:cell.velocity };
         stepGrid.setPointerCapture(e.pointerId);
-        applyCell(cell, paint.on);
+        if (mode !== 'velocity') applyCell(cell, paint.on);
     });
     stepGrid.addEventListener('pointermove', e => {
         if (paint?.id !== e.pointerId) return;
+        if (mode === 'velocity') {
+            const {track,lane,index} = paint.cell;
+            setNoteVelocity(track, lane, index, paint.velocity + (paint.startY - e.clientY) / 90);
+            refreshCell(paint.cell);
+            info.textContent = 'Velocity ' + Math.round(paint.cell.velocity * 100) + '%';
+            return;
+        }
         const target = document.elementFromPoint(e.clientX, e.clientY)?._mobileCell;
         if (!target || target === paint.last) return;
         if (mode === 'length') {
@@ -280,6 +299,7 @@
     function paintPads(track) {
         padGrid.replaceChildren();
         const bank = byId('mobile-bank');
+        byId('mobile-pad-rec').disabled = !track;
         bank.disabled = !track;
         bank.textContent = `Bank ${track?.samplerBank || 'A'}`;
         const info = byId('mobile-pad-info');
@@ -294,6 +314,10 @@
                     if (audioCtx.state !== 'running') await audioCtx.resume();
                     if (!state.tracks.includes(track)) return;
                     triggerSamplerKeyboardPad(track, index, audioCtx.currentTime);
+                    if (state.isRecording && state.isPlaying) {
+                        recordNote(track, index);
+                        recordNote(track, index, false);
+                    }
                     if (samplerUsesHeldGate(track)) {
                         noteOff(track, index, audioCtx.currentTime + 0.2);
                     }
@@ -314,6 +338,8 @@
 
     function updateTransport() {
         mobilePlay.textContent = state.isPlaying ? 'Stop' : 'Play';
+        byId('mobile-pad-rec').setAttribute('aria-pressed', state.isRecording);
+        byId('mobile-pad-rec').textContent = state.isRecording ? 'Stop recording steps' : 'Record steps';
         if (document.activeElement !== mobileBpm) mobileBpm.value = state.bpm;
         studio.querySelectorAll('[data-mobile-action]').forEach(button => {
             const target = byId(button.dataset.mobileAction);
@@ -397,7 +423,20 @@
     }
 
     paneButtons.forEach(button => button.onclick = () => { view = button.dataset.mobileView; render(); });
-    mobilePlay.onclick = () => { playBtn.click(); updateTransport(); };
+    byId('mobile-pad-rec').onclick = () => {
+        if (!state.isRecording) {
+            pushUndo();
+            setTrack(selectedSampler());
+            if (!state.isPlaying) playBtn.click();
+        }
+        recBtn.click();
+        updateTransport();
+    };
+    mobilePlay.onclick = () => {
+        playBtn.click();
+        if (!state.isPlaying && state.isRecording) recBtn.click();
+        updateTransport();
+    };
     mobileBpm.onchange = () => {
         const bpm = Math.round(mobileBpm.valueAsNumber);
         if (Number.isFinite(bpm)) {
@@ -421,12 +460,12 @@
         const track = selectedTrack();
         if (track) editTrack(track, () => {
             track.muted = !track.muted;
-            track.gainNode.gain.value = track.muted ? 0 : track.volume;
+            updateSoloMuteUI();
         });
     };
     byId('mobile-solo').onclick = () => {
         const track = selectedTrack();
-        if (track) editTrack(track, () => { track.solo = !track.solo; });
+        if (track) editTrack(track, () => { track.solo = !track.solo; updateSoloMuteUI(); });
     };
     byId('mobile-bank').onclick = () => {
         const track = selectedSampler();
@@ -466,7 +505,7 @@
     observer.observe(byId('tracks-container'), { childList: true });
     observer.observe(byId('scene-container'), { childList: true });
     const transportObserver = new MutationObserver(updateTransport);
-    for (const id of ['play-btn', 'export-btn', 'click-btn', 'wav-export-btn', 'load-demo-btn']) {
+    for (const id of ['play-btn', 'rec-btn', 'export-btn', 'click-btn', 'wav-export-btn', 'load-demo-btn']) {
         transportObserver.observe(byId(id), { attributes: true, childList: true, attributeFilter: ['class', 'disabled'] });
     }
     render();

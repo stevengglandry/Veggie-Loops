@@ -30,9 +30,15 @@ Run `node tests/recording-workflow.cjs` with Playwright, Edge, and the app serve
 
 ## Mobile Studio
 
+New instrument patterns span two bars. Saved sessions keep their loop lengths. On a melodic track, tap a pitch label to choose a track key and scale. The **Global** settings follow the project. Changing the scale keeps matching pitches. Undo restores any notes outside the new scale.
+
+Use **Vel** and drag vertically on a note to adjust its level. On desktop, hold Shift and drag from the top edge. On **Pads**, tap **Record steps** to start playback and capture quantized hits. Stop the transport to finish.
+
 On phones, **Steps** shows a bar of drum lanes or piano-roll pitches. Tap a cell to toggle it, swipe to scroll, and tap a row label to audition it or change its drum sound. Choose the bar, loop length, and subdivision above the grid. **Paint** draws or erases a run of steps and **Length** stretches a note to the right. Tap the active tool again to scroll. **Focus** frees up space for the grid. On desktop, drag either edge of a synth note to resize it.
 
 **Pads** plays the Drum Set sampler, **Scenes** saves without Shift-click and uses the same Scene Chain, and **Project** adds instruments and offers the demo, session files, and WAV export. The phone view edits the same session as desktop. Use a wider screen for the full rack, mixer, and patching tools.
+
+On desktop, drag saved slots onto **Drop scene** to append a block. The miniature bars show first-bar activity. The pattern generator offers Musical, Arpeggio, Bass, and Chaos/Acid. Use **EUC** to switch to Euclidean rhythms and **FILL** to control the chance of an ending fill for the other styles.
 
 For the cross-layout regression check, serve the app on port 4399 and run `node tests/studio-workflow.cjs` with Playwright and Edge available.
 

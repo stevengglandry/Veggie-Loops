@@ -133,11 +133,12 @@
                     <button id="mobile-zoom-in" aria-label="Zoom in">+</button>
                     <button id="mobile-paint" aria-pressed="false">Paint</button>
                     <button id="mobile-length" aria-pressed="false">Length</button>
+                    <button id="mobile-velocity" aria-pressed="false" aria-label="Velocity">Vel</button>
                     <button id="mobile-focus" aria-pressed="false">Focus</button>
                 </div>
                 <div id="mobile-voice" hidden>
                     <select id="mobile-drum" aria-label="Drum sound"></select>
-                    <select id="mobile-style" aria-label="Drum variant"></select>
+                    <select id="mobile-style" aria-label="Pad sound variant"></select>
                     <button id="mobile-done">Done</button>
                 </div>
                 <div id="mobile-step-grid" aria-label="Steps for the selected bar"></div>
@@ -145,7 +146,8 @@
             </section>
             <section id="mobile-pads" class="mobile-pane" aria-label="Sampler pads" hidden>
                 <div class="mobile-pane-heading"><div><div class="mobile-kicker">PLAY</div><h2>Sampler pads</h2></div><button id="mobile-bank" type="button">Bank A</button></div>
-                <p class="mobile-help">Tap a pad to hear it. Switch banks for another set of sounds.</p>
+                <button id="mobile-pad-rec" aria-pressed="false">Record steps</button>
+                <p class="mobile-help">Tap pads to play. Record steps writes hits into the sampler pattern during playback.</p>
                 <div id="mobile-pad-grid" aria-label="Sampler pads"></div>
                 <p id="mobile-pad-info" class="mobile-help" role="status"></p>
             </section>
@@ -194,7 +196,10 @@
             <button id="chain-add" type="button">+ Add</button>
             <button id="chain-play" type="button" disabled>Play Chain</button>
         </div>
-        <ol id="chain-blocks" aria-label="Scene play order"></ol>
+        <div id="arrangement-map">
+            <ol id="chain-blocks" aria-label="Scene play order"></ol>
+            <span class="arrangement-drop-slot">Drop scene</span>
+        </div>
         <span id="chain-status" role="status"></span>
     </section>
 
@@ -222,9 +227,12 @@
 
     <div id="help-modal" class="modal-overlay" onclick="toggleHelp()">
         <div class="modal-content" onclick="event.stopPropagation()">
-            <h2 style="margin: 0 0 10px 0; font-size: 1.2rem; color: var(--accent-cyan);">VibeLETON Hotkeys</h2>
-            <p style="font-size: 0.8rem; color: var(--text-dim); margin-bottom: 20px;">Master your workflow with these
-                essential shortcuts.</p>
+            <h2 style="margin: 0 0 10px 0; font-size: 1.2rem; color: var(--accent-cyan);">Veggie Loops shortcuts</h2>
+            <strong class="help-keyboard-title">Computer Keys Play Target Instrument</strong>
+            <div class="help-keyboard-layout">
+                <div><kbd class="help-key">W</kbd><kbd class="help-key">E</kbd><kbd class="help-key">T</kbd><kbd class="help-key">Y</kbd><kbd class="help-key">U</kbd><kbd class="help-key">O</kbd><kbd class="help-key">P</kbd></div>
+                <div><kbd class="help-key">A</kbd><kbd class="help-key">S</kbd><kbd class="help-key">D</kbd><kbd class="help-key">F</kbd><kbd class="help-key">G</kbd><kbd class="help-key">H</kbd><kbd class="help-key">J</kbd><kbd class="help-key">K</kbd><kbd class="help-key">L</kbd><kbd class="help-key">;</kbd></div>
+            </div>
 
             <div class="hotkey-list">
                 <div class="hotkey-item"><span class="hotkey-desc">Fill Quarter Notes</span> <span
@@ -245,8 +253,9 @@
                 <div class="hotkey-item"><span class="hotkey-desc">Reset FX to Defaults</span> <span
                         class="hotkey-key">↺ Button</span></div>
                 <div style="border-bottom: 1px solid rgba(255,255,255,0.05); margin: 5px 0;"></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Piano Keyboard</span> <span class="hotkey-key">A -
-                        K</span></div>
+                <div class="hotkey-item"><span class="hotkey-desc">Note velocity</span><span class="hotkey-key">Shift + Drag top edge</span></div>
+                <div class="hotkey-item"><span class="hotkey-desc">Mute / Solo</span><span class="hotkey-key">M / Slash</span></div>
+                <div class="hotkey-item"><span class="hotkey-desc">Next / previous track</span><span class="hotkey-key">Tab / Shift + Tab</span></div>
                 <div class="hotkey-item"><span class="hotkey-desc">Octave Up / Down</span> <span class="hotkey-key">X /
                         Z</span></div>
                 <div class="hotkey-item"><span class="hotkey-desc">Play / Stop</span> <span

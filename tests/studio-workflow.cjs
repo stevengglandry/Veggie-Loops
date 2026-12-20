@@ -75,13 +75,26 @@ async function mobile(browser) {
     await p.tap('#mobile-length');
     await drag(p,cells.first(),cells.nth(3));
     assert.equal(await p.evaluate(()=>state.tracks[1].grid[0][5].length),4);
+    await p.tap('#mobile-velocity');
+    await drag(p,cells.first(),cells.nth(5));
+    assert(await p.evaluate(()=>state.tracks[1].grid[0][5].velocity < 1));
+    await p.tap('#mobile-velocity');
+    await p.tap('button.mobile-row-label');
+    await p.selectOption('#mobile-voice [data-control=track-local-key]', 'G');
+    await p.selectOption('#mobile-voice [data-control=track-local-scale]', 'pentatonic');
+    await p.waitForFunction(()=>document.querySelectorAll('.mobile-cell').length === 55);
+    assert(await p.evaluate(()=>getEffectiveTrackKey(state.tracks[1]) === 'G' && state.tracks[1].grid.length === 11));
+    await p.tap('#mobile-done');
     await p.tap('#mobile-focus');
     await p.setViewportSize({width:844,height:390});
     assert((await p.locator('#mobile-step-grid').boundingBox()).width>790);
     await p.tap('#mobile-focus');
     await p.setViewportSize({width:390,height:844});
     await p.tap('[data-mobile-view=pads]');
+    await p.tap('#mobile-pad-rec');
     await p.tap('#mobile-pad-grid button');
+    await p.tap('#mobile-play');
+    assert(await p.evaluate(()=>state.tracks[0].grid[0].some(step=>step?.on) && !state.isRecording));
     await p.tap('#mobile-bank');
     await p.waitForFunction(()=>document.getElementById('mobile-bank').textContent==='Bank B');
     await p.tap('[data-mobile-view=project]');
@@ -116,7 +129,7 @@ async function mobile(browser) {
             assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
         }
     }
-    console.log('OK touch steps, row voice, paint/undo, dotted notes, gate, focus, pads, add, demo, playback, scenes, WAV, viewport sweep');
+    console.log('OK touch steps, row voice, paint/undo, dotted notes, gate, velocity, key/scale, focus, pads, add, demo, playback, scenes, WAV, viewport sweep');
     await p.close();
 }
 (async()=>{

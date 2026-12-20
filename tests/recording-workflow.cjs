@@ -74,14 +74,14 @@ async function exercise(browser, mobile) {
     if (mobile) await p.tap('[data-mobile-view=project]');
     await p.click(mobile?'[data-mobile-action=export-btn]':'#export-btn');
     await p.waitForFunction(()=>state.isExporting && state.isPlaying);
-    await p.waitForTimeout(2400);
+    await p.waitForTimeout(4400);
     assert(await p.evaluate(()=>state.isExporting));
     const mix = p.waitForEvent('download');
     await p.click(mobile?'#mobile-play':'#export-btn');
     const bytes = fs.readFileSync(await (await mix).path());
     assert(await p.evaluate(async encoded=>{
         const buffer = await audioCtx.decodeAudioData(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)).buffer);
-        return !state.isExporting && !state.isPlaying && buffer.duration > 2 && buffer.getChannelData(0).some(s=>Math.abs(s)>.0001);
+        return !state.isExporting && !state.isPlaying && buffer.duration > 4 && buffer.getChannelData(0).some(s=>Math.abs(s)>.0001);
     }, bytes.toString('base64')));
     await p.close();
 }

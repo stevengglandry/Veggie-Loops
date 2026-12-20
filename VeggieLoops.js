@@ -311,19 +311,20 @@
 
         function getTonalRandomizerRows(track, spread) {
             const template = instrumentTypes[track?.typeId];
-            if (!template || template.type === 'drum' || state?.globalScale === 'chromatic') return [];
-            const rootPitch = state?.globalKey || 'C';
-            const pitchClasses = getTonalRandomizerPitchClasses(rootPitch, state?.globalScale || 'minor');
+            if (!template || template.type !== 'synth' || getEffectiveTrackScale(track) === 'chromatic') return [];
+            const rootPitch = getEffectiveTrackKey(track);
+            const pitchClasses = getTonalRandomizerPitchClasses(rootPitch, getEffectiveTrackScale(track));
             if (!pitchClasses?.length) return [];
 
             const chordPitchIndexes = new Set(pitchClasses.map(getPitchIndex).filter(idx => idx >= 0));
-            const rowCount = template.rows.length;
+            const trackRows = getTrackRows(track);
+            const rowCount = trackRows.length;
             const center = Math.floor(rowCount / 2);
             const span = Math.max(1, Math.floor(rowCount * spread));
             const minRow = Math.max(0, Math.floor(center - span / 2));
             const maxRow = Math.min(rowCount - 1, Math.floor(center - span / 2 + span - 1));
             const rows = [];
-            template.rows.forEach((rowName, rowIdx) => {
+            trackRows.forEach((rowName, rowIdx) => {
                 if (rowIdx < minRow || rowIdx > maxRow) return;
                 const parts = splitNoteLabel(rowName);
                 if (!parts) return;
@@ -381,10 +382,10 @@
             return octave * 12 + pitchIdx;
         }
 
-        function spellScalePitch(pitch) {
-            const scale = state?.globalScale || 'minor';
+        function spellScalePitch(pitch, track) {
+            const scale = getEffectiveTrackScale(track);
             if (scale === 'chromatic') return pitch;
-            const rootPitch = state?.globalKey || 'C';
+            const rootPitch = getEffectiveTrackKey(track);
             const tonalPitchClasses = getTonalScalePitchClasses(rootPitch, scale);
             if (tonalPitchClasses) {
                 const rootIdx = getPitchIndex(rootPitch);
@@ -421,11 +422,11 @@
             return pitch;
         }
 
-        function formatPianoRollRowLabel(noteName) {
+        function formatPianoRollRowLabel(noteName, track) {
             const parts = splitNoteLabel(noteName);
             if (!parts) return noteName;
-            const spelledPitch = spellScalePitch(parts.pitch);
-            const rootIdx = getPitchIndex(state?.globalKey || 'C');
+            const spelledPitch = spellScalePitch(parts.pitch, track);
+            const rootIdx = getPitchIndex(getEffectiveTrackKey(track));
             const pitchIdx = getPitchIndex(parts.pitch);
             return pitchIdx === rootIdx ? spelledPitch + parts.octave : spelledPitch;
         }
@@ -614,6 +615,9 @@
             fxUnits: [],
             scenes: Array(8).fill(null),
             sceneChain: [],
+            get arrangementClips() {
+                return this.sceneChain.map(block => ({ sceneIdx: block.scene, repeats: block.repeats }));
+            },
             undoStack: [],
             redoStack: [],
             maxUndo: 30,
@@ -1013,7 +1017,7 @@
             }
         }
         const ARP_DIRECTION_VALUES = new Set(ARP_DIRECTION_OPTIONS.map(opt => opt.value));
-        const TRACK_SCHEMA_VERSION = 2;
+        const TRACK_SCHEMA_VERSION = 3;
         const SAMPLER_MODE_OPTIONS = [
             { id: 'oneShot', label: 'ONE-SHOT' },
             { id: 'gate', label: 'GATE' },
@@ -1166,6 +1170,17 @@
             }
             const data = {
                 schemaVersion: TRACK_SCHEMA_VERSION,
+                localKey: track.localKey || 'global',
+                localScale: track.localScale || 'global',
+                randStyle: track.randStyle,
+                randMode: track.randMode,
+                randDensity: track.randDensity,
+                randSpread: track.randSpread,
+                randFill: track.randFill,
+                randNoteLen: track.randNoteLen,
+                randGliss: track.randGliss,
+                randJitter: track.randJitter,
+                randOnLoop: track.randOnLoop,
                 typeId: resolveTrackTypeId(track.typeId),
                 volume: numberOrDefault(track.volume, 0.8),
                 muted: !!track.muted,
@@ -1231,9 +1246,12 @@
                 ? [...trackData.rowStyles]
                 : [...defaults.rowStyles];
             track.rowHeight = numberOrDefault(trackData.rowHeight, defaults.rowHeight);
-            const savedSteps = Array.isArray(trackData.grid) ? trackData.grid.slice(0, template.rows.length)
+            track.localKey = noteNames.includes(trackData.localKey) ? trackData.localKey : 'global';
+            track.localScale = Object.hasOwn(scalesDef, trackData.localScale) ? trackData.localScale : 'global';
+            const rowCount = getTrackRows(track).length;
+            const savedSteps = Array.isArray(trackData.grid) ? trackData.grid.slice(0, rowCount)
                 .reduce((max, row) => Array.isArray(row) ? Math.max(max, row.length) : max, 256) : 256;
-            track.grid = normalizeTrackGrid(trackData.grid, template.rows.length, Math.min(2048, savedSteps));
+            track.grid = normalizeTrackGrid(trackData.grid, rowCount, Math.min(2048, savedSteps));
             track.adsr = trackData.adsr ? { ...defaults.adsr, ...trackData.adsr } : (defaults.adsr ? { ...defaults.adsr } : null);
             track.adsrDefaults = defaults.adsrDefaults ? { ...defaults.adsrDefaults } : null;
             track.sidechainEnabled = boolOrDefault(trackData.sidechainEnabled, defaults.sidechainEnabled);
@@ -1274,6 +1292,7 @@
             track.glideTime = numberOrDefault(trackData.glideTime, defaults.glideTime);
             track.glideMode = trackData.glideMode || defaults.glideMode;
             track.randStyle = trackData.randStyle || defaults.randStyle;
+            track.randFill = numberOrDefault(trackData.randFill, 0.15);
             track.randDensity = numberOrDefault(trackData.randDensity, defaults.randDensity);
             track.randSpread = numberOrDefault(trackData.randSpread, defaults.randSpread);
             track.randMode = trackData.randMode || defaults.randMode;
@@ -1835,11 +1854,12 @@
             const track = {
                 id: trackId,
                 typeId: defaults.typeId,
+                localKey: 'global', localScale: 'global',
                 volume: defaults.volume, swing: defaults.swing, muted: defaults.muted, solo: defaults.solo,
                 subdiv: defaults.subdiv, // 1/16 default
                 octaveOffset: defaults.octaveOffset,
                 baseOctaveOffset: defaults.baseOctaveOffset,
-                loopMultiplier: defaults.loopMultiplier,
+                loopMultiplier: defaults.typeId === 'lineIn' ? 1 : 2,
                 rowDrums: [...defaults.rowDrums],
                 rowStyles: [...defaults.rowStyles],
                 rowHeight: defaults.rowHeight
@@ -1881,6 +1901,7 @@
             track.adsrDefaults = defaults.adsrDefaults ? { ...defaults.adsrDefaults } : null;
             track.activeNotes = new Set();
             track.randStyle = defaults.randStyle;
+            track.randFill = 0.15;
             track.randDensity = defaults.randDensity;
             track.randSpread = defaults.randSpread;
             track.randMode = defaults.randMode; // 'replace' or 'add'
@@ -2150,6 +2171,27 @@
             modal.style.display = modal.style.display === 'flex' ? 'none' : 'flex';
         }
 
+        function noteVelocity(step) {
+            return Number.isFinite(step?.velocity) ? Math.min(1, Math.max(.15, step.velocity)) : 1;
+        }
+
+        function setNoteVelocity(track, row, index, amount) {
+            const step = track.grid[row][index];
+            if (!(step === true || step?.on)) return;
+            const velocity = Math.round(Math.max(.15, Math.min(1, amount)) * 100) / 100;
+            track.grid[row][index] = {length: 1, ...step, on: true, velocity};
+            markTrackCellDirty(track, row, index);
+            scheduleTrackGridUpdate(track);
+        }
+
+        window.addEventListener('keydown', e => {
+            if (e.key === 'Shift') document.body.classList.add('velocity-view');
+        });
+        window.addEventListener('keyup', e => {
+            if (e.key === 'Shift') document.body.classList.remove('velocity-view');
+        });
+        window.addEventListener('blur', () => document.body.classList.remove('velocity-view'));
+
         function createStepInner(track, rIdx, s) {
             const inner = document.createElement('div');
 
@@ -2160,6 +2202,7 @@
                 const nl = typeof sd === 'object' ? sd.length : 1.0;
                 const isSelected = state.selection.notes.some(n => n.trackId === track.id && n.row === rIdx && n.step === s);
                 inner.className = 'step-inner' + (isSelected ? ' selected' : '');
+                inner.style.setProperty('--velocity', noteVelocity(sd));
                 inner.style.width = `calc(${nl * 100}% + ${(nl - 1) * 2}px)`;
             };
             updateVisuals();
@@ -2175,7 +2218,13 @@
                 const onEdge = instrumentTypes[track.typeId].type === 'synth' &&
                     (e.clientX - rect.left <= edge || rect.right - e.clientX <= edge);
                 pushUndo();
-                if (e.shiftKey || onEdge) {
+                if (e.shiftKey && e.clientY - rect.top <= 5 && !onEdge) {
+                    e.preventDefault();
+                    const initial = noteVelocity(track.grid[rIdx][s]);
+                    const move = event => setNoteVelocity(track, rIdx, s, initial + (e.clientY - event.clientY) / rect.height);
+                    window.addEventListener('mousemove', move);
+                    window.addEventListener('mouseup', () => window.removeEventListener('mousemove', move), {once:true});
+                } else if (e.shiftKey || onEdge) {
                     isDraggingPip = false;
                     e.preventDefault();
                     const currentNl = typeof track.grid[rIdx][s] === 'object' ? track.grid[rIdx][s].length : 1.0;
@@ -2333,6 +2382,7 @@
                     stepEl.appendChild(createStepInner(track, rIdx, s));
                 } else {
                     inner.className = 'step-inner' + (isSelected ? ' selected' : '');
+                    inner.style.setProperty('--velocity', noteVelocity(sd));
                     inner.style.width = `calc(${nl * 100}% + ${(nl - 1) * 2}px)`;
                 }
             } else if (inner) {
@@ -3412,6 +3462,9 @@
                 const newEl = createTrackEl(track, index);
                 trackElementCache.set(track.id, newEl);
                 trackEl.replaceWith(newEl);
+                if (wasMinimized && newEl.getBoundingClientRect().top >= tracksContainer.getBoundingClientRect().bottom) {
+                    newEl.scrollIntoView({block:'start'});
+                }
                 return newEl;
             }
 
@@ -4115,11 +4168,24 @@
             };
 
             const randStyleSelect = document.createElement('select'); randStyleSelect.style.cssText = 'width: 55px; font-size: 0.55rem;';
-            ['Musical', 'Euclidean', 'Acid', 'Chaotic'].forEach(s => { const opt = document.createElement('option'); opt.value = s.toLowerCase(); opt.textContent = s; if ((track.randStyle || 'musical') === s.toLowerCase()) opt.selected = true; randStyleSelect.appendChild(opt); });
+            randStyleSelect.dataset.control = 'rand-style';
+            randStyleSelect.style.width = '78px';
+            for (const [value, name] of [['musical','Musical'],['arpeggio','Arpeggio'],['bass','Bass'],['chaosAcid','Chaos/Acid']]) {
+                randStyleSelect.add(new Option(name, value));
+            }
+            randStyleSelect.value = ['acid','chaotic'].includes(track.randStyle) ? 'chaosAcid'
+                : track.randStyle === 'euclidean' ? 'musical' : track.randStyle;
+            const euclidean = document.createElement('button');
+            euclidean.textContent = 'EUC';
+            setTooltip(euclidean, 'Euclidean rhythm', 'Override the selected style with evenly spaced hits on one lane.');
+            euclidean.classList.toggle('active', track.randStyle === 'euclidean');
+            euclidean.onclick = () => {
+                track.randStyle = euclidean.classList.toggle('active') ? 'euclidean' : randStyleSelect.value;
+            };
             randStyleSelect.setAttribute('data-tooltip-title', 'Randomizer Style');
-            randStyleSelect.setAttribute('data-tooltip', 'Choose the pattern generation behavior: musical, Euclidean, acid, or chaotic.');
+            randStyleSelect.setAttribute('data-tooltip', 'Choose a groove, arpeggio, bass pattern, or chaotic drums and acid synth.');
             randStyleSelect.onclick = (e) => e.stopPropagation();
-            randStyleSelect.onchange = (e) => { track.randStyle = e.target.value; };
+            randStyleSelect.onchange = (e) => { track.randStyle = e.target.value; euclidean.classList.remove('active'); };
 
             const randModeBtn = document.createElement('button');
             randModeBtn.textContent = (track.randMode || 'replace') === 'replace' ? 'REP' : 'ADD';
@@ -4220,7 +4286,8 @@
 
             const randTop = document.createElement('div');
             randTop.style.cssText = 'display:flex; align-items:center; gap:6px; border-bottom:1px solid rgba(255,255,255,0.05); padding-bottom:4px;';
-            randTop.append(fillBtn, randStyleSelect, randModeBtn, loopRandBtn, randBtn, clearBtn);
+            randTop.style.flexWrap = 'wrap';
+            randTop.append(fillBtn, randStyleSelect, euclidean, randModeBtn, loopRandBtn, randBtn, clearBtn);
 
             const midiHub = document.createElement('div');
             midiHub.className = 'midi-hub';
@@ -4260,6 +4327,14 @@
             randGrid.append(renderSlider('JITR', jitSlider, 'var(--accent-cyan)', 'Adds timing variation so generated notes feel less rigid.'));
             if (template.type !== 'drum') randGrid.append(renderSlider('GLIS', gliSlider, 'var(--accent-pink)', 'Adds stepped pitch slides between generated melodic notes.'));
 
+            const fillSlider = document.createElement('input');
+            fillSlider.type = 'range';
+            fillSlider.min = 0; fillSlider.max = 1; fillSlider.step = 0.05;
+            fillSlider.dataset.control = 'rand-fill';
+            fillSlider.setAttribute('aria-label', 'Fill probability');
+            fillSlider.value = track.randFill;
+            fillSlider.oninput = () => { track.randFill = Number(fillSlider.value); };
+            randGrid.append(renderSlider('FILL', fillSlider, 'var(--accent-yellow)', 'Chance of a short fill at the end of the loop.'));
             randGroup.append(randTop, randGrid);
 
             let glideGroup = null;
@@ -4516,6 +4591,7 @@
 
             if (!track.minimized && template.type === 'audio') track.gridCells = [];
             if (!track.minimized && template.type !== 'audio') {
+                if (template.type === 'synth') trackEl.append(createScaleControls(track));
                 const gridCont = document.createElement('div'); gridCont.className = 'grid-container';
                 const currentTrackSubdiv = track.subdiv || 4;
                 const perBar = Math.round(state.timeSignature * currentTrackSubdiv);
@@ -4536,7 +4612,7 @@
                 }
                 gridCont.append(ruler);
                 track.gridCells = [];
-                template.rows.forEach((rowName, rIdx) => {
+                getTrackRows(track).forEach((rowName, rIdx) => {
                     const rowEl = document.createElement('div'); rowEl.className = 'grid-row';
                     track.gridCells[rIdx] = [];
                     const label = document.createElement('div'); label.className = 'row-label';
@@ -4547,7 +4623,7 @@
                         noteMarker.setAttribute('aria-hidden', 'true');
                         const noteText = document.createElement('span');
                         noteText.className = 'row-label-text';
-                        noteText.textContent = formatPianoRollRowLabel(rowName);
+                        noteText.textContent = formatPianoRollRowLabel(rowName, track);
                         label.append(noteMarker, noteText);
                     } else {
                         label.textContent = rowName;
@@ -5171,6 +5247,8 @@
                 if (state.scenes[i]) {
                     btn.style.borderColor = 'var(--accent-cyan)';
                     btn.style.color = 'var(--accent-cyan)';
+                    btn.draggable = !sceneChainRun;
+                    btn.ondragstart = e => e.dataTransfer.setData('application/x-veggieloops-scene', String(i));
                 }
                 btn.disabled = !!sceneChainRun;
                 btn.onclick = (e) => {
@@ -5205,6 +5283,45 @@
                 }));
         }
 
+        const dropSlot = document.querySelector('.arrangement-drop-slot');
+        dropSlot.ondragover = e => {
+            if (chainAdd.disabled || !e.dataTransfer.types.includes('application/x-veggieloops-scene')) return;
+            e.preventDefault();
+            dropSlot.classList.add('over');
+        };
+        dropSlot.ondragleave = () => dropSlot.classList.remove('over');
+        dropSlot.ondrop = e => {
+            e.preventDefault();
+            dropSlot.classList.remove('over');
+            const id = e.dataTransfer.getData('application/x-veggieloops-scene');
+            if (!/^[0-7]$/.test(id) || !state.scenes[id] || chainAdd.disabled) return;
+            chainPicker.value = id;
+            chainAdd.click();
+            chainList.scrollLeft = chainList.scrollWidth;
+        };
+
+        function scenePreview(scene) {
+            const preview = document.createElement('span');
+            preview.className = 'arrangement-preview';
+            preview.setAttribute('aria-hidden', 'true');
+            const hits = Array(16).fill(0);
+            for (const track of scene.tracks) {
+                const count = Math.round((scene.timeSignature || 4) * (track.subdiv || 4));
+                for (const row of track.grid || []) {
+                    row?.slice(0, count).forEach((step, i) => {
+                        if (step === true || step?.on) hits[Math.floor(i * 16 / count)]++;
+                    });
+                }
+            }
+            hits.forEach(n => {
+                const cell = document.createElement('i');
+                cell.className = 'arrangement-preview-cell' + (n ? ' on' : '');
+                if (n) cell.style.height = Math.min(14, 4 + 3 * n) + 'px';
+                preview.append(cell);
+            });
+            return preview;
+        }
+
         function renderSceneChain(focusIndex, focusAction) {
             if (!chainList) return;
             const running = !!sceneChainRun;
@@ -5224,6 +5341,7 @@
             const freeSlot = Array.from({ length: 8 }, (_, i) => i).find(i => !state.scenes[i]);
             state.sceneChain.forEach((block, index) => {
                 const card = document.createElement('li');
+                card.className = 'arrangement-clip';
                 const label = `Block ${index + 1}, Scene ${block.scene + 1}`;
                 card.setAttribute('aria-label', label);
                 if (sceneChainRun?.index === index) {
@@ -5248,7 +5366,7 @@
                     }
                     repeat.value = String(value);
                 };
-                card.append(name, repeat);
+                card.append(scenePreview(state.scenes[block.scene]), name, repeat);
                 function addButton(action, glyph, text, disabled, callback) {
                     const button = document.createElement('button');
                     button.type = 'button';
@@ -5415,7 +5533,7 @@
             const currentTrackSubdiv = track.subdiv || 4;
             const stepsPerMeasure = Math.round(state.timeSignature * currentTrackSubdiv);
             const steps = (track.loopMultiplier || 1) * stepsPerMeasure;
-            const style = track.randStyle || 'musical';
+            const style = track.randStyle === 'chaosAcid' ? (template.type === 'drum' ? 'chaotic' : 'acid') : track.randStyle;
             const dens = track.randDensity || 0.5;
             const spread = track.randSpread !== undefined ? track.randSpread : 0.5;
             const randMode = track.randMode || 'replace';
@@ -5425,9 +5543,7 @@
 
             // Clear current grid if in replace mode
             if (randMode === 'replace') {
-                for (let r = 0; r < track.grid.length; r++) {
-                    for (let s = 0; s < 256; s++) track.grid[r][s] = false;
-                }
+                track.grid.forEach(row => row.fill(false));
             }
 
             const getRandRow = () => {
@@ -5464,6 +5580,20 @@
             };
 
             switch (style) {
+                case 'arpeggio':
+                case 'bass': {
+                    const last = track.grid.length - 1;
+                    const lanes = template.type === 'drum'
+                        ? (style === 'bass' ? [0, 8, 9, 0] : [2, 3, 4, 5])
+                        : (style === 'bass' ? [last, last, last - 4, last - 2] : [last, last - 2, last - 4, last - 7]);
+                    const stride = style === 'bass' ? Math.max(1, Math.round(currentTrackSubdiv / 2)) : 1;
+                    for (let s = 0; s < steps; s += stride) {
+                        if (s % stepsPerMeasure && Math.random() > dens) continue;
+                        const lane = Math.max(0, lanes[(s / stride) % lanes.length]);
+                        track.grid[lane][s] = getRandNoteData(true);
+                    }
+                    break;
+                }
                 case 'chaotic':
                     if (template.type === 'drum') {
                         template.rows.forEach((rowName, rIdx) => {
@@ -5557,6 +5687,13 @@
                         for (let s = 0; s < steps; s++) if (motifRhythm[s % motifLen]) track.grid[motifNotes[s % motifLen]][s] = getRandNoteData(true);
                     }
                     break;
+            }
+            if (style !== 'euclidean' && Math.random() < track.randFill) {
+                const size = Math.min(steps, 4, Math.round(currentTrackSubdiv));
+                for (let i = 0; i < size; i++) {
+                    const lane = template.type === 'drum' ? [1, 8, 9, 1][i] : getMusicalRandRow();
+                    track.grid[lane][steps - size + i] = getRandNoteData(true);
+                }
             }
             markTrackGridDirty(track);
             updateTrackGrid(track);
@@ -6698,7 +6835,7 @@
                 return null;
             }
             const template = instrumentTypes[track.typeId];
-            const rowName = template.type === 'drum' ? getTrackRowDrumName(track, rowIdx) : template.rows[rowIdx];
+            const rowName = template.type === 'drum' ? getTrackRowDrumName(track, rowIdx) : getTrackRows(track)[rowIdx];
             if (!rowName && template.type === 'synth') return null;
 
             const adsr = track.adsr;
@@ -6709,7 +6846,12 @@
 
             const voiceId = `${track.id}_${rowIdx}_${time.toFixed(6)}_${Math.random().toString(36).substr(2, 5)}`;
             const localGain = audioCtx.createGain();
-            localGain.connect(track.filterNode);
+            const velocity = noteVelocity(stepData);
+            if (velocity < 1) {
+                const dynamics = audioCtx.createGain();
+                dynamics.gain.value = velocity;
+                localGain.connect(dynamics).connect(track.filterNode);
+            } else localGain.connect(track.filterNode);
 
             const voice = { id: voiceId, track, rowIdx, gain: localGain, nodes: [], lfo: null, lfoGain: null, doubledFromId: doubledFromId, isArp: !!stepData?.arp, startTime: time, oneShot: !isHeldVoice(track, rowIdx, template) };
             state.activeNotes.set(voiceId, voice);
@@ -7783,7 +7925,8 @@
                 };
             }
 
-            if (state.globalScale === 'chromatic') {
+            if (template.type === 'audio') return {};
+            if (getEffectiveTrackScale(track) === 'chromatic') {
                 return {
                     'a': 24, 'w': 23, 's': 22, 'e': 21, 'd': 20, 'f': 19, 't': 18, 'g': 17, 'y': 16, 'h': 15, 'u': 14, 'j': 13, 'k': 12,
                     'o': 11, 'l': 10, 'p': 9, ';': 8, '[': 7, "'": 6
@@ -7791,8 +7934,8 @@
             }
             const keys = ['a', 'w', 's', 'e', 'd', 'f', 't', 'g', 'y', 'h', 'u', 'j', 'k', 'o', 'l', 'p', ';', '[', "'"];
             const map = {};
-            const rowNames = template.rows;
-            const rootIdx = noteNames.indexOf(state.globalKey);
+            const rowNames = getTrackRows(track);
+            const rootIdx = noteNames.indexOf(getEffectiveTrackKey(track));
             if (rootIdx < 0) return map;
             const playableRows = rowNames
                 .map((name, rowIdx) => ({ rowIdx, semitone: noteNameToAbsoluteSemitone(name) }))
@@ -7820,10 +7963,10 @@
             if (state.isRecording && state.isPlaying) {
                 const currentTrackSubdiv = track.subdiv || 4;
                 const stepDuration = (60.0 / state.bpm) / state.stepsPerBeat;
-                const ratio = state.stepsPerBeat / currentTrackSubdiv;
+                const ratio = Math.round(state.stepsPerBeat / currentTrackSubdiv);
                 const stepsAhead = (nextNoteTime - audioCtx.currentTime) / stepDuration;
                 let trackStep = Math.round((state.currentStep - stepsAhead) / ratio - 0.3);
-                const trackSteps = (track.loopMultiplier || 1) * state.timeSignature * currentTrackSubdiv;
+                const trackSteps = (track.loopMultiplier || 1) * Math.round(state.timeSignature * currentTrackSubdiv);
                 trackStep = ((trackStep % trackSteps) + trackSteps) % trackSteps;
 
                 if (isDown) {
@@ -7854,15 +7997,36 @@
             if (rowEl) rowEl.classList.toggle('keyboard-active', !!isActive);
         }
 
+        let trackShortcuts = false;
+        window.addEventListener('pointerdown', e => { trackShortcuts = !!e.target.closest?.('.track'); });
         window.addEventListener('keydown', (e) => {
-            if (isFocusedOnInput() || e.repeat || e.target.closest?.('#scene-chain')) return;
+            if (isFocusedOnInput() || e.repeat || e.target.closest?.('#scene-chain, #mobile-studio')) return;
             if (e.code === 'Space') { e.preventDefault(); playBtn.click(); return; }
-            if (e.key === 'Escape') { panic(); return; }
+            if (e.key === 'Escape') { trackShortcuts = false; panic(); return; }
 
             const key = e.key.toLowerCase();
             const track = state.tracks[state.activeTrackId];
             if (!track) return;
 
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            if (key === 'm' || key === '/') {
+                trackShortcuts = true;
+                const field = key === 'm' ? 'muted' : 'solo';
+                track[field] = !track[field];
+                updateSoloMuteUI();
+                renderTracks();
+                return;
+            }
+            if (trackShortcuts && key === 'tab' && e.target === document.body && state.tracks.length > 1 && !activeKeys.size) {
+                e.preventDefault();
+                const count = state.tracks.length;
+                const next = (state.activeTrackId + (e.shiftKey ? count - 1 : 1)) % count;
+                track.minimized = true;
+                state.tracks[next].minimized = false;
+                selectTrack(next);
+                trackElementCache.get(state.tracks[next].id)?.scrollIntoView({block:'nearest'});
+                return;
+            }
             // Octave controls
             if (key === 'z') { track.octaveOffset = Math.max(-3, (track.octaveOffset || 0) - 1); updateOctaveDisp(); renderTracks(); return; }
             if (key === 'x') { track.octaveOffset = Math.min(3, (track.octaveOffset || 0) + 1); updateOctaveDisp(); renderTracks(); return; }
@@ -8202,33 +8366,64 @@
             renderBeatCounter();
         };
 
-        function changeScale(previousKey = state._lastGlobalKey || state.globalKey, previousScale = state._lastGlobalScale || state.globalScale) {
-            const previousRootIdx = noteNames.indexOf(previousKey);
-            const oldRows = previousRootIdx >= 0 ? getScaleRows(previousRootIdx, previousScale) : [...instrumentTypes.synthwave.rows];
+        function getEffectiveTrackKey(track) {
+            return noteNames.includes(track?.localKey) ? track.localKey : state.globalKey;
+        }
+
+        function getEffectiveTrackScale(track) {
+            return Object.hasOwn(scalesDef, track?.localScale) ? track.localScale : state.globalScale;
+        }
+
+        const scaleRows = new Map();
+        function getTrackRows(track, key = getEffectiveTrackKey(track), scale = getEffectiveTrackScale(track)) {
+            const template = instrumentTypes[track.typeId];
+            if (template.type !== 'synth') return template.rows;
+            const id = key + ':' + scale;
+            if (!scaleRows.has(id)) scaleRows.set(id, getScaleRows(noteNames.indexOf(key), scale));
+            return scaleRows.get(id);
+        }
+
+        function remapTrackScale(track, previousKey, previousScale) {
+            const oldRows = getTrackRows(track, previousKey, previousScale);
+            const rows = getTrackRows(track);
+            if (previousScale !== getEffectiveTrackScale(track)) {
+                const oldGrid = track.grid;
+                track.grid = rows.map(name => oldGrid[oldRows.indexOf(name)] || Array(256).fill(false));
+            }
+            resetArpPlayback(track);
+            trackElementCache.delete(track.id);
+        }
+
+        function createScaleControls(track) {
+            const controls = document.createElement('div');
+            controls.className = 'track-scale';
+            for (const [field, label, choices] of [['localKey', 'Key', noteNames], ['localScale', 'Scale', Object.keys(scalesDef)]]) {
+                const select = document.createElement('select');
+                select.dataset.control = 'track-local-' + label.toLowerCase();
+                select.setAttribute('aria-label', 'Track ' + label);
+                const global = field === 'localKey' ? state.globalKey : state.globalScale;
+                select.add(new Option(label + ' · Global (' + global + ')', 'global'));
+                choices.forEach(item => select.add(new Option(label + ' · ' + item, item)));
+                select.value = track[field] || 'global';
+                select.onchange = () => {
+                    pushUndo();
+                    const key = getEffectiveTrackKey(track), scale = getEffectiveTrackScale(track);
+                    track[field] = select.value;
+                    remapTrackScale(track, key, scale);
+                    renderTracks();
+                };
+                controls.append(select);
+            }
+            return controls;
+        }
+
+        function changeScale(previousKey, previousScale) {
             updateInstrumentRows();
-            const newRows = instrumentTypes.synthwave.rows;
-            const preserveRowPositions = previousScale === state.globalScale && oldRows.length === newRows.length;
-
-            state.tracks.forEach(t => {
-                if (instrumentTypes[t.typeId].type === 'synth') {
-                    const oldGrid = t.grid;
-                    const newRowsLength = newRows.length;
-                    const newGrid = Array(newRowsLength).fill().map(() => Array(256).fill(false));
-
-                    // Key changes should transpose the roll by keeping scale-degree row positions.
-                    newRows.forEach((newName, newIdx) => {
-                        const oldIdx = preserveRowPositions ? newIdx : oldRows.indexOf(newName);
-                        if (oldIdx !== -1 && oldGrid[oldIdx]) {
-                            newGrid[newIdx] = oldGrid[oldIdx];
-                        }
-                    });
-
-                    t.grid = newGrid;
-                    trackElementCache.delete(t.id);
-                }
-            });
-            state._lastGlobalKey = state.globalKey;
-            state._lastGlobalScale = state.globalScale;
+            for (const track of state.tracks) {
+                if (instrumentTypes[track.typeId].type !== 'synth') continue;
+                remapTrackScale(track, track.localKey === 'global' ? previousKey : track.localKey,
+                    track.localScale === 'global' ? previousScale : track.localScale);
+            }
             renderTracks();
         }
 
@@ -8979,7 +9174,9 @@
 
             // 4. Restore Scenes
             if (Array.isArray(data.scenes)) state.scenes = data.scenes;
-            state.sceneChain = normalizeSceneChain(data.sceneChain);
+            const legacyClips = Array.isArray(data.arrangementClips) ? data.arrangementClips.map(clip =>
+                ({scene:clip?.sceneIdx, repeats:clip?.repeats})) : [];
+            state.sceneChain = normalizeSceneChain(data.sceneChain || legacyClips);
             chainStatus.textContent = '';
 
             // 5. Restore Drawers
