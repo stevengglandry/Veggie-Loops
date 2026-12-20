@@ -20,6 +20,14 @@ The app entry point lives in `VeggieLoops.html`, with static defaults in `Veggie
 - **Export Loop WAV:** Stop playback, then render a fixed-length stereo PCM WAV for the current sequenced loop using built-in instruments and samples. Loop export omits the metronome and cuts effects tails at the loop boundary; use **Export** for real-time recording and Line In. **Batch Scenes** still records saved slots in numeric order, independently of Scene Chain.
 - **Load Demo Beat:** Confirm to open an editable two-bar example with factory samples, bass, a pluck arpeggio, and delay. Save your current session first if you want a separate copy, or Undo the load to get it back.
 
+## Recording
+
+- **Mic / Line** opens a desktop audio track. On phones, use **Audio → + Audio**. Select a device or use the default. **Arm Input** checks the signal without sending it to the speakers. Use headphones if you turn on **MON**.
+- **REC** starts a microphone or interface take. **Stop** releases the device and places the waveform on the track. Each track holds one take. Playback starts at the first step and repeats after enough whole bars to fit the recording at the current tempo. **Save Session** keeps the audio in the downloaded JSON. Use HTTPS or localhost and allow microphone access.
+- **Rec Mix** (mobile **Project → Record live mix**) records the master output until you stop recording or stop playback. It downloads the browser's audio format. **MIDI Rec** captures played notes during playback. **Export Loop WAV** renders a fixed loop from built-in instruments and samples.
+
+Run `node tests/recording-workflow.cjs` with Playwright, Edge, and the app served on port 4399 to check capture and playback with a simulated microphone.
+
 ## Mobile Studio
 
 On phones, **Steps** shows a bar of drum lanes or piano-roll pitches. Tap a cell to toggle it, swipe to scroll, and tap a row label to audition it or change its drum sound. Choose the bar, loop length, and subdivision above the grid. **Paint** draws or erases a run of steps and **Length** stretches a note to the right. Tap the active tool again to scroll. **Focus** frees up space for the grid. On desktop, drag either edge of a synth note to resize it.

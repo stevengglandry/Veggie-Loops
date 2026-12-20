@@ -15,6 +15,10 @@
     const notes = new Map();
     let view = 'steps';
     let trackId;
+    let inputId;
+    const inputPicker = byId('mobile-input-track');
+    byId('mobile-new-input').onclick = () => { inputId = addInputTrack().id; scheduleRender(); };
+    inputPicker.onchange = () => { inputId = inputPicker.value; render(); };
     let sceneSlot = 0;
     let displaySteps = [];
     let renderQueued = false;
@@ -304,8 +308,8 @@
     function updateScene() {
         fill(scenePicker, Array.from({ length: 8 }, (_, i) =>
             [`Scene ${i + 1}${state.scenes[i] ? ' · Saved' : ''}`, i]), sceneSlot);
-        byId('mobile-scene-save').disabled = !!sceneChainRun || state.isExporting;
-        byId('mobile-scene-load').disabled = !state.scenes[sceneSlot] || !!sceneChainRun || state.isExporting;
+        byId('mobile-scene-save').disabled = !!sceneChainRun || state.isExporting || inputBusy();
+        byId('mobile-scene-load').disabled = !state.scenes[sceneSlot] || !!sceneChainRun || state.isExporting || inputBusy();
     }
 
     function updateTransport() {
@@ -360,6 +364,7 @@
             byId('mobile-' + pane).hidden = pane !== view;
         });
         const track = selectedTrack();
+        byId('mobile-undo').disabled = inputBusy();
         const showTrack = view === 'steps';
         byId('mobile-track-line').hidden = !showTrack;
         fill(trackPicker, playableTracks().map((item, i) =>
@@ -372,6 +377,16 @@
             paintSteps(track);
         }
         if (view === 'pads') paintPads(selectedSampler());
+        const inputs = state.tracks.filter(t => t.typeId === 'lineIn');
+        const recording = inputs.find(t => t.lineInRecording || t.lineInBusy);
+        const audioTab = studio.querySelector('[data-mobile-view="audio"]');
+        audioTab.textContent = recording ? '● Rec' : inputs.some(t => t.lineInInputStream?.active) ? '● Mic' : 'Audio';
+        audioTab.classList.toggle('line-in-recording', !!recording);
+        const input = recording || inputs.find(t => t.id === inputId) || inputs[0];
+        fill(inputPicker, inputs.map((t,i) => [`${i+1}. ${t.lineInClipName || 'Line In'}`, t.id]), input?.id);
+        inputPicker.disabled = !input || !!recording;
+        byId('mobile-new-input').disabled = !!recording;
+        byId('mobile-input-panel').replaceChildren(...(view === 'audio' && input ? [createLineInPanel(input, true)] : []));
         updateTransport();
     }
 

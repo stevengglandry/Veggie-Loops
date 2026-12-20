@@ -29,7 +29,20 @@
     .mobile-tempo { margin-left: auto; }
     #mobile-bpm { width: 62px; }
     .mobile-tabs, .mobile-project-actions { display: grid; gap: 6px; }
-    .mobile-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .mobile-tabs { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+    #mobile-studio .mobile-tabs button { padding-inline: 1px; font-size: clamp(12px, 3.5vw, 15px); }
+    #mobile-audio .mobile-fields { margin-top: 8px; }
+    #mobile-audio .line-in-toolbar { align-items: stretch; flex-direction: column; }
+    #mobile-audio .line-in-device { width: 100%; }
+    #mobile-audio .line-in-actions { display: grid; grid-template-columns: 1fr 1fr; }
+    #mobile-audio .line-in-actions button { font-size: 12px; padding: 3px; }
+    #mobile-audio .line-in-editor-header { flex-wrap: wrap; }
+    #mobile-audio .line-in-editor-title { display: none; }
+    #mobile-audio .line-in-editor-meta, #mobile-audio .line-in-level { font-size: 11px; }
+    #mobile-audio .line-in-wave-wrap { height: auto; }
+    #mobile-audio .line-in-waveform { height: 106px; }
+    #mobile-audio .line-in-status { position: static; white-space: normal; font-size: 12px; padding: 6px; }
+    #mobile-audio .line-in-actions .active { color: #65f0e6; border-color: currentColor; }
     .mobile-project-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 12px 0; }
     .mobile-content { padding: 12px 14px 20px; max-width: 640px; margin: auto; }
     .mobile-pane { padding: 14px; border: 1px solid #30323e; background: #15161e; border-radius: 13px; }

@@ -1108,10 +1108,10 @@
         }
 
         .line-in-actions button {
-            height: 24px;
+            height: 28px;
             padding: 2px 7px;
             white-space: nowrap;
-            font-size: 0.55rem;
+            font-size: 0.65rem;
         }
 
         .line-in-recording {
@@ -1227,6 +1227,11 @@
             color: #aeb4bf;
             text-align: right;
         }
+
+        .line-in-panel .line-in-editor-meta, .line-in-panel .line-in-level,
+        .line-in-panel .line-in-status { font-size: 10px; }
+        .line-in-panel .line-in-level { grid-template-columns: auto 70px 44px; }
+        .line-in-panel .line-in-editor-header { flex-wrap: wrap; }
 
         .line-in-status {
             position: absolute;

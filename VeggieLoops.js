@@ -1251,6 +1251,8 @@
             track.samplerReverse = boolOrDefault(trackData.samplerReverse, defaults.samplerReverse);
             track.samplerGain = numberOrDefault(trackData.samplerGain, defaults.samplerGain);
             track.samplerPan = numberOrDefault(trackData.samplerPan, defaults.samplerPan);
+            if (track.lineInInputStream) stopLineInStream(track);
+            track.lineInBuffer = null;
             track.lineInClipDataUrl = typeof trackData.lineInClipDataUrl === 'string' ? trackData.lineInClipDataUrl : null;
             track.lineInClipName = typeof trackData.lineInClipName === 'string' ? trackData.lineInClipName : '';
             track.lineInClipId = null;
@@ -1290,6 +1292,10 @@
         // --- LINE IN: Windows input capture and audio clip playback ---
         function stopLineInStream(track) {
             if (!track) return;
+            track.inputRequest = null;
+            track.lineInInputArmed = false;
+            track.lineInMonitorEnabled = false;
+            track.lineInMonitorNode?.gain.setTargetAtTime(0, audioCtx.currentTime, 0.01);
             if (track.lineInSourceNode) {
                 try { track.lineInSourceNode.disconnect(); } catch (e) { }
                 track.lineInSourceNode = null;
@@ -1305,8 +1311,8 @@
             if (!window.isSecureContext && location.protocol !== 'file:') return 'Microphone access requires HTTPS or localhost';
             if (error?.name === 'NotAllowedError') return 'Input permission was denied in the browser';
             if (error?.name === 'NotFoundError') return 'No audio input device was found';
-            if (error?.name === 'NotReadableError') return 'That input is busy or unavailable in Windows';
-            if (error?.name === 'OverconstrainedError') return 'The selected Windows input is no longer available';
+            if (error?.name === 'NotReadableError') return 'That input is busy or unavailable';
+            if (error?.name === 'OverconstrainedError') return 'The selected input is no longer available';
             return error?.message || 'Could not open the audio input';
         }
 
@@ -1314,11 +1320,18 @@
             track.lineInStatus = message;
             const status = document.getElementById(`line_in_status_${track.id}`);
             if (status) status.textContent = message;
+            const mobileStatus = document.getElementById('mobile_line_in_status_' + track.id);
+            if (mobileStatus) mobileStatus.textContent = message;
         }
 
         async function openLineInStream(track) {
             if (!navigator.mediaDevices?.getUserMedia) throw new Error('Live input is not supported in this browser');
+            const armed = track.lineInInputArmed;
+            const monitoring = track.lineInMonitorEnabled;
             stopLineInStream(track);
+            track.lineInInputArmed = armed;
+            track.lineInMonitorEnabled = monitoring;
+            const request = track.inputRequest = {};
             // Resume while the ARM/MON/REC click is still an active user gesture.
             // Waiting until after the permission prompt can leave Web Audio suspended,
             // producing an apparently connected stream whose analyser only reads silence.
@@ -1327,7 +1340,17 @@
                 ? { deviceId: { exact: track.lineInDeviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
                 : { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
             const stream = await navigator.mediaDevices.getUserMedia({ audio });
+            if (request !== track.inputRequest || !state.tracks.includes(track) || track.typeId !== 'lineIn') {
+                stream.getTracks().forEach(t => t.stop());
+                throw new Error('Input cancelled');
+            }
             track.lineInInputStream = stream;
+            stream.getAudioTracks()[0]?.addEventListener('ended', () => {
+                if (track.lineInInputStream !== stream) return;
+                stopLineInStream(track);
+                track.lineInStatus = 'Input disconnected. Select a device and try again.';
+                refreshInput(track);
+            });
             track.lineInSourceNode = audioCtx.createMediaStreamSource(stream);
             track.lineInSourceNode.connect(track.lineInAnalyserNode);
             track.lineInMonitorNode.gain.setTargetAtTime(track.lineInMonitorEnabled ? 1 : 0, audioCtx.currentTime, 0.01);
@@ -1342,7 +1365,7 @@
                 select.textContent = '';
                 const defaultOption = document.createElement('option');
                 defaultOption.value = 'default';
-                defaultOption.textContent = 'Windows default input';
+                defaultOption.textContent = 'Default audio input';
                 select.appendChild(defaultOption);
                 devices.forEach((device, index) => {
                     if (device.deviceId === 'default') return;
@@ -1415,8 +1438,9 @@
             const dataUrl = track.lineInClipDataUrl;
             if (!dataUrl) return;
             try {
-                track.lineInBuffer = await decodeLineInDataUrl(dataUrl);
+                const buffer = await decodeLineInDataUrl(dataUrl);
                 if (track.lineInClipDataUrl !== dataUrl) return;
+                track.lineInBuffer = buffer;
                 track.lineInStatus = `${track.lineInClipName || 'Saved audio'} · ${track.lineInBuffer.duration.toFixed(1)}s`;
                 trackElementCache?.delete(track.id);
                 if (state.tracks.includes(track)) renderTracks();
@@ -1434,12 +1458,18 @@
             const arrayBuffer = await blob.arrayBuffer();
             const dataUrl = arrayBufferToDataUrl(arrayBuffer, blob.type || 'audio/webm');
             const decoded = await audioCtx.decodeAudioData(arrayBuffer);
+            if (!state.tracks.includes(track) || track.typeId !== 'lineIn') return;
+            pushUndo();
+            track.lineInActiveSource?.stop();
             track.lineInClipDataUrl = dataUrl;
             track.lineInClipName = name || 'Audio clip';
             track.lineInClipId = makeLineInClipId();
             registerLineInClip(track.lineInClipId, dataUrl);
             track.lineInBuffer = decoded;
+            track.grid[0].fill(false);
             track.grid[0][0] = { on: true, length: 1 };
+            track.subdiv = 4;
+            track.loopMultiplier = Math.max(1, Math.ceil(decoded.duration * state.bpm / (60 * state.timeSignature) - 0.01));
             track.lineInStatus = `${track.lineInClipName} · ${decoded.duration.toFixed(1)}s`;
             markTrackGridDirty(track);
             trackElementCache.delete(track.id);
@@ -1449,52 +1479,83 @@
         async function importLineInFile(track, file) {
             if (!file) return;
             try {
-                pushUndo();
                 await loadLineInBlob(track, file, file.name);
             } catch (error) {
                 setLineInStatus(track, `Unsupported or damaged audio file: ${error.message}`);
             }
         }
 
+        function inputBusy() {
+            return state.tracks.some(t => t.lineInRecording || t.lineInBusy);
+        }
+
+        function refreshInput(track) {
+            if (!state.tracks.includes(track)) return;
+            trackElementCache.delete(track.id);
+            renderTracks();
+        }
+
         async function toggleLineInRecording(track) {
-            if (track.lineInRecording && track.lineInRecorder) {
-                track.lineInRecorder.stop();
+            if (track.lineInBusy) return;
+            if (track.lineInRecording) {
+                if (track.lineInRecorder?.state === 'recording') {
+                    track.lineInBusy = true;
+                    track.lineInStatus = 'Finishing take…';
+                    track.lineInRecorder.stop();
+                    refreshInput(track);
+                }
                 return;
             }
+            if (inputBusy() || sceneChainRun || state.isExporting || isBatching) {
+                setLineInStatus(track, 'Stop the other recording or scene chain first.');
+                return;
+            }
+            if (track.lineInClipDataUrl && !confirm('Replace the current clip with a new take?')) return;
+            track.lineInBusy = true;
+            track.lineInStatus = 'Waiting for microphone access…';
+            refreshInput(track);
             try {
-                if (typeof MediaRecorder === 'undefined') throw new Error('Audio recording is not supported in this browser');
-                pushUndo();
-                const stream = track.lineInInputStream || await openLineInStream(track);
-                // Safari's MediaRecorder only produces mp4/AAC; prefer webm/opus where available.
-                const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
-                const mimeType = candidates.find(type => MediaRecorder.isTypeSupported(type));
-                track.lineInChunks = [];
-                track.lineInRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-                track.lineInRecorder.ondataavailable = event => {
-                    if (event.data?.size) track.lineInChunks.push(event.data);
+                if (!window.MediaRecorder) throw new Error('Audio recording is not supported in this browser');
+                const stream = track.lineInInputStream?.active ? track.lineInInputStream : await openLineInStream(track);
+                const recorder = createAudioRecorder(stream);
+                const chunks = [];
+                let failed = false;
+                recorder.ondataavailable = event => {
+                    if (event.data?.size) chunks.push(event.data);
                 };
-                track.lineInRecorder.onerror = event => setLineInStatus(track, getLineInErrorMessage(event.error));
-                track.lineInRecorder.onstop = async () => {
+                recorder.onerror = event => {
+                    failed = true;
+                    setLineInStatus(track, getLineInErrorMessage(event.error));
+                };
+                recorder.onstop = async () => {
                     track.lineInRecording = false;
+                    track.lineInBusy = true;
+                    track.lineInRecorder = null;
+                    stopLineInStream(track);
+                    if (!state.tracks.includes(track)) return;
                     try {
-                        const blob = new Blob(track.lineInChunks, { type: track.lineInRecorder.mimeType || 'audio/webm' });
-                        const name = `Recording ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+                        if (failed) return;
+                        const blob = new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type });
+                        const name = 'Take ' + new Date().toLocaleTimeString();
                         await loadLineInBlob(track, blob, name);
                     } catch (error) {
-                        setLineInStatus(track, `Recording could not be decoded: ${error.message}`);
+                        track.lineInStatus = 'Could not decode this take. Try a longer recording. ' + error.message;
                     } finally {
-                        if (!track.lineInMonitorEnabled && !track.lineInInputArmed) stopLineInStream(track);
-                        trackElementCache.delete(track.id);
-                        renderTracks();
+                        track.lineInBusy = false;
+                        refreshInput(track);
                     }
                 };
-                track.lineInRecorder.start(250);
+                recorder.start();
+                track.lineInRecorder = recorder;
+                track.lineInStartedAt = performance.now();
                 track.lineInRecording = true;
-                track.lineInStatus = 'Recording live input… press STOP when finished';
-                trackElementCache.delete(track.id);
-                renderTracks();
+                track.lineInStatus = 'Recording live input · press STOP to keep the take';
             } catch (error) {
-                setLineInStatus(track, getLineInErrorMessage(error));
+                stopLineInStream(track);
+                track.lineInStatus = getLineInErrorMessage(error);
+            } finally {
+                track.lineInBusy = false;
+                refreshInput(track);
             }
         }
 
@@ -1543,15 +1604,16 @@
                 ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
             }
 
-            if (!track.lineInBuffer) {
+            if (track.lineInRecording || !track.lineInBuffer) {
                 ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
                 ctx.font = '10px monospace';
-                ctx.fillText('RECORD OR IMPORT AUDIO', 10, 19);
+                if (!track.lineInRecording) ctx.fillText('RECORD OR IMPORT AUDIO', 10, 19);
             } else {
                 const data = track.lineInBuffer.getChannelData(0);
                 const stride = Math.max(1, Math.floor(data.length / width));
-                const peaks = [];
-                for (let x = 0; x < width; x++) {
+                const cached = canvas.clipPeaks;
+                const peaks = cached?.buffer === track.lineInBuffer && cached.width === width ? cached.peaks : [];
+                for (let x = peaks.length; x < width; x++) {
                     let min = 1, max = -1;
                     const start = x * stride;
                     for (let i = 0; i < stride && start + i < data.length; i++) {
@@ -1560,6 +1622,7 @@
                     }
                     peaks.push({ min, max });
                 }
+                canvas.clipPeaks = { buffer: track.lineInBuffer, width, peaks };
                 ctx.fillStyle = 'rgba(255, 234, 0, 0.2)';
                 for (let x = 0; x < peaks.length; x++) {
                     const { min, max } = peaks[x];
@@ -1617,7 +1680,23 @@
             meter.classList.toggle('hot', db > -6);
             meter.setAttribute('aria-valuenow', db.toFixed(1));
             if (readout) readout.textContent = track.lineInInputStream?.active ? `${Math.round(db)} dB` : 'IDLE';
-            if (track.lineInActiveSource && waveform) drawLineInWaveform(waveform, track);
+            if (track.lineInRecording && !track.lineInBusy) {
+                const seconds = Math.floor((performance.now() - track.lineInStartedAt) / 1000);
+                const timer = meter.parentElement.querySelector('.line-in-editor-meta');
+                if (timer) timer.textContent = 'REC ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+                if (waveform?.clientWidth && performance.now() - (waveform.lastSample || 0) > 45) {
+                    waveform.lastSample = performance.now();
+                    const ctx = waveform.getContext('2d');
+                    const w = waveform.clientWidth, h = waveform.clientHeight;
+                    const amplitude = Math.max(1, h * percent / 125);
+                    ctx.drawImage(waveform, -2, 0, w, h);
+                    ctx.fillStyle = '#05070a';
+                    ctx.fillRect(w - 2, 0, 2, h);
+                    ctx.fillStyle = db > -6 ? '#ff4775' : '#65f0e6';
+                    ctx.fillRect(w - 2, h / 2 - amplitude / 2, 1, amplitude);
+                }
+            }
+            if (!track.lineInRecording && track.lineInActiveSource && waveform?.clientWidth) drawLineInWaveform(waveform, track);
             requestAnimationFrame(() => updateLineInMeter(meter, track, waveform));
         }
 
@@ -3314,6 +3393,10 @@
                 addBtn = createAddTrackBtn();
             }
             tracksContainer.appendChild(addBtn);
+            const inputButton = document.getElementById('input-btn');
+            const capturing = state.tracks.some(t => t.lineInRecording);
+            inputButton.classList.toggle('line-in-recording', capturing);
+            inputButton.textContent = capturing ? 'STOP MIC' : state.tracks.some(t => t.lineInInputStream?.active) ? 'MIC ON' : 'MIC / LINE';
             renderMixerStrips();
             updateFixedCables();
         }
@@ -3488,17 +3571,42 @@
             return addBtn;
         }
 
-        function createLineInPanel(track) {
+        function addInputTrack() {
+            pushUndo();
+            const track = createTrack('lineIn');
+            state.tracks.push(track);
+            refreshLookupMap();
+            state.activeTrackId = state.tracks.indexOf(track);
+            renderTracks();
+            return track;
+        }
+
+        document.getElementById('input-btn').onclick = () => {
+            const recording = state.tracks.find(t => t.lineInRecording);
+            if (recording) return toggleLineInRecording(recording);
+            const track = state.tracks.find(t => t.lineInInputStream?.active)
+                || state.tracks.find(t => t.typeId === 'lineIn') || addInputTrack();
+            track.minimized = false;
+            state.activeTrackId = state.tracks.indexOf(track);
+            refreshInput(track);
+            trackElementCache.get(track.id).scrollIntoView({block: 'nearest'});
+        };
+
+        window.addEventListener('pagehide', () => {
+            state.tracks.filter(t => t.typeId === 'lineIn').forEach(stopLineInStream);
+        });
+
+        function createLineInPanel(track, mobile = false) {
             const panel = document.createElement('div');
             panel.className = 'line-in-panel interactive-element';
             panel.onclick = event => event.stopPropagation();
 
             const deviceSelect = document.createElement('select');
             deviceSelect.className = 'line-in-device';
-            deviceSelect.setAttribute('aria-label', 'Windows audio input device');
+            deviceSelect.setAttribute('aria-label', 'Audio input device');
             const initialDevice = document.createElement('option');
             initialDevice.value = track.lineInDeviceId || 'default';
-            initialDevice.textContent = 'Windows default input';
+            initialDevice.textContent = 'Default audio input';
             deviceSelect.appendChild(initialDevice);
             deviceSelect.onchange = async event => {
                 track.lineInDeviceId = event.target.value;
@@ -3577,9 +3685,19 @@
             previewBtn.textContent = '▶ PLAY';
             previewBtn.disabled = !track.lineInBuffer;
             setTooltip(previewBtn, 'Preview Clip', 'Play the current LINE IN recording or imported clip through this track and its effects.');
-            previewBtn.onclick = () => {
+            previewBtn.onclick = async () => {
                 if (!track.lineInBuffer) return;
-                noteOn(track, 0, audioCtx.currentTime);
+                if (audioCtx.state !== 'running') await audioCtx.resume();
+                if (track.lineInActiveSource) {
+                    track.lineInActiveSource.stop();
+                    return;
+                }
+                const voice = noteOn(track, 0, audioCtx.currentTime);
+                previewBtn.textContent = '■ END';
+                voice?.nodes[0].addEventListener('ended', () => {
+                    previewBtn.textContent = '▶ PLAY';
+                    drawLineInWaveform(waveform, track);
+                });
             };
 
             const importInput = document.createElement('input');
@@ -3593,10 +3711,15 @@
             importBtn.onclick = () => importInput.click();
 
             const clearBtn = document.createElement('button');
-            clearBtn.textContent = '✕';
+            clearBtn.textContent = 'CLEAR';
             clearBtn.disabled = !track.lineInBuffer && !track.lineInClipDataUrl;
             setTooltip(clearBtn, 'Clear Clip', 'Remove the current LINE IN recording or imported audio clip.');
             clearBtn.onclick = () => clearLineInClip(track);
+            if (track.lineInBusy || track.lineInRecording) {
+                for (const el of [armBtn, deviceSelect, monitorBtn, previewBtn, importBtn, clearBtn]) el.disabled = true;
+            }
+            recordBtn.disabled = !!track.lineInBusy;
+            monitorBtn.setAttribute('aria-pressed', track.lineInMonitorEnabled);
             actions.append(armBtn, recordBtn, monitorBtn, previewBtn, importBtn, importInput, clearBtn);
 
             const toolbar = document.createElement('div');
@@ -3623,7 +3746,8 @@
             waveform.setAttribute('aria-label', 'LINE IN clip waveform');
             const status = document.createElement('div');
             status.className = 'line-in-status';
-            status.id = `line_in_status_${track.id}`;
+            status.id = (mobile ? 'mobile_' : '') + 'line_in_status_' + track.id;
+            status.setAttribute('role', 'status');
             status.textContent = track.lineInStatus || 'Choose an input, record, or import audio';
             const meter = document.createElement('div');
             meter.className = 'line-in-level';
@@ -3727,7 +3851,7 @@
             octUp.onclick = (e) => { e.stopPropagation(); track.octaveOffset = Math.min(4, (track.octaveOffset || 0) + 1); renderTracks(); };
 
             octGroup.append(octDn, octBadge, octUp);
-            header.appendChild(octGroup);
+            if (template.type !== 'audio') header.appendChild(octGroup);
 
             const select = document.createElement('select');
             select.onclick = (e) => e.stopPropagation();
@@ -3746,6 +3870,7 @@
                 header.appendChild(label);
             } else {
                 select.onchange = async (e) => {
+                    if (track.lineInRecording || track.lineInBusy) { select.value = track.typeId; return; }
                     pushUndo();
                     const oldTrack = track;
                     const oldGrid = track.grid;
@@ -3773,18 +3898,6 @@
                     }
                     refreshLookupMap();
                     renderTracks();
-                    if (newTrack.typeId === 'lineIn') {
-                        newTrack.lineInInputArmed = true;
-                        try {
-                            await openLineInStream(newTrack);
-                            newTrack.lineInStatus = 'Input armed · sing or play to check the level';
-                        } catch (error) {
-                            newTrack.lineInInputArmed = false;
-                            newTrack.lineInStatus = getLineInErrorMessage(error);
-                        }
-                        trackElementCache.delete(newTrack.id);
-                        renderTracks();
-                    }
                 };
                 select.onclick = (e) => e.stopPropagation();
                 header.appendChild(select);
@@ -3963,7 +4076,8 @@
             loopSelect.setAttribute('data-tooltip-title', 'Loop Multiplier');
             loopSelect.setAttribute('data-tooltip', 'Choose the track loop length multiplier, from 1x up to 16x.');
             loopSelect.style.cssText = 'width:45px; font-size:0.55rem; background:var(--surface); color:var(--text-main); border:1px solid var(--glass-border); border-radius:3px;';
-            loopSizes.forEach(m => {
+            const sizes = loopSizes.includes(track.loopMultiplier) ? loopSizes : [...loopSizes, track.loopMultiplier].sort((a,b)=>a-b);
+            sizes.forEach(m => {
                 const opt = document.createElement('option');
                 opt.value = m;
                 opt.textContent = m + 'x';
@@ -4989,6 +5103,7 @@
         }
 
         function loadScene(idx) {
+            if (inputBusy()) return;
             if (!state.scenes[idx]) return;
             const scene = state.scenes[idx];
 
@@ -5235,6 +5350,7 @@
             if (chainAdd.disabled) chainPlay.focus();
         };
         chainPlay.onclick = () => {
+            if (inputBusy()) { chainStatus.textContent = 'Stop audio recording first.'; return; }
             if (sceneChainRun) {
                 playBtn.click();
                 return;
@@ -7509,6 +7625,7 @@
             state.tracks.forEach(track => {
                 if (track.muted) return;
                 if (anySolo && !track.solo) return;
+                if (track.lineInRecording || track.lineInBusy) return;
                 const currentTrackSubdiv = track.subdiv || 4;
                 const ratio = Math.round(state.stepsPerBeat / currentTrackSubdiv);
                 const baseSteps = Math.round(state.timeSignature * currentTrackSubdiv);
@@ -7630,6 +7747,7 @@
         // --- Event Listeners ---
         const playBtn = document.getElementById('play-btn');
         playBtn.onclick = () => {
+            if (state.isPlaying && state.isExporting) { stopExport(); return; }
             if (audioCtx.state === 'suspended') audioCtx.resume();
             toneBridge.start();
             toneBridge.setBpm(state.bpm);
@@ -7927,79 +8045,70 @@
 
         const exportBtn = document.getElementById('export-btn');
         const batchExportBtn = document.getElementById('batch-export-btn');
-        let exportFilename = "Vibleton_Export";
         let mediaRecorder = null;
-        let recordedChunks = [];
-        let onExportComplete = null;
         let isBatching = false;
         let currentBatchIdx = -1;
 
-        function getMimeType() {
-            const types = ['audio/mpeg', 'audio/mp3', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
-            for (const t of types) if (MediaRecorder.isTypeSupported(t)) return t;
-            return '';
+        function createAudioRecorder(stream) {
+            if (!window.MediaRecorder) throw new Error('This browser does not support live audio recording.');
+            const formats = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+            for (const mimeType of formats) {
+                if (!MediaRecorder.isTypeSupported?.(mimeType)) continue;
+                try { return new MediaRecorder(stream, { mimeType }); } catch { /* Try the next container. */ }
+            }
+            return new MediaRecorder(stream);
         }
 
-        function triggerExport(filename, callback) {
-            if (state.isExporting || sceneChainRun) return;
-            if (audioCtx.state === 'suspended') audioCtx.resume();
-
-            state.isExporting = true;
-            exportFilename = filename;
-            onExportComplete = callback;
-
-            exportBtn.textContent = 'REC...';
-            exportBtn.classList.add('active');
-
-            const dest = audioCtx.createMediaStreamDestination();
-            masterAnalyser.connect(dest);
-
-            const mimeType = getMimeType();
-            if (!mimeType) {
-                try { masterAnalyser.disconnect(dest); } catch (e) { }
-                alert("Recording not supported in this browser.");
-                state.isExporting = false;
-                return;
+        function triggerExport(filename) {
+            if (state.isExporting || sceneChainRun || inputBusy()) return;
+            if (audioCtx.state !== 'running') audioCtx.resume();
+            let dest;
+            const disconnect = () => {
+                if (!dest) return;
+                try { masterAnalyser.disconnect(dest); } catch {}
+                dest.stream.getTracks().forEach(t => t.stop());
+                dest = null;
+            };
+            try {
+                dest = audioCtx.createMediaStreamDestination();
+                masterAnalyser.connect(dest);
+                const recorder = createAudioRecorder(dest.stream);
+                const chunks = [];
+                let failed = false;
+                recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+                recorder.onerror = event => {
+                    failed = true;
+                    if (mediaRecorder === recorder) stopExport();
+                    disconnect();
+                    alert('Mix recording failed. ' + (event.error?.message || 'Please try again.'));
+                };
+                recorder.onstop = () => {
+                    disconnect();
+                    if (mediaRecorder === recorder) stopExport();
+                    if (failed) return;
+                    if (!chunks.length) { alert('No mix audio was captured.'); return; }
+                    const type = recorder.mimeType || chunks[0].type;
+                    const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+                    const url = URL.createObjectURL(new Blob(chunks, { type }));
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = filename + '_' + Date.now() + '.' + ext;
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 30000);
+                };
+                recorder.start(1000);
+                mediaRecorder = recorder;
+                state.isExporting = true;
+                exportBtn.textContent = 'STOP MIX';
+                exportBtn.classList.add('active');
+                if (!state.isPlaying) playBtn.click();
+            } catch (error) {
+                disconnect();
+                isBatching = false;
+                batchExportBtn.textContent = 'BATCH SCENES';
+                batchExportBtn.classList.remove('active');
+                alert('Mix recording could not start. ' + error.message);
             }
-
-            recordedChunks = [];
-            mediaRecorder = new MediaRecorder(dest.stream, { mimeType, audioBitsPerSecond: 192000 });
-            mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) recordedChunks.push(e.data); };
-            mediaRecorder.onstop = () => {
-                try { masterAnalyser.disconnect(dest); } catch (e) { }
-                const blob = new Blob(recordedChunks, { type: mimeType });
-                const isMp3 = mimeType.includes('mpeg') || mimeType.includes('mp3');
-                const ext = isMp3 ? 'mp3' : mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'mp4' : 'webm';
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a'); a.href = url; a.download = `${exportFilename}_${Date.now()}.${ext}`; a.click();
-                if (onExportComplete) {
-                    const cb = onExportComplete;
-                    onExportComplete = null;
-                    cb();
-                }
-            };
-
-            mediaRecorder.start();
-
-            // Auto-stop monitor
-            const checkStop = () => {
-                if (!state.isExporting) return;
-                if (!isBatching) {
-                    const maxMult = Math.max(1, ...state.tracks.map(t => t.loopMultiplier || 1));
-                    const totalSteps = state.totalSteps * maxMult;
-                    if (state.currentStep >= totalSteps && state.isPlaying) {
-                        stopExport();
-                    } else {
-                        setTimeout(checkStop, 100);
-                    }
-                }
-            };
-            checkStop();
-
-            // Start playback from beginning
-            if (state.isPlaying) { state.isPlaying = false; clearTimeout(timerID); }
-            state.currentStep = 0;
-            playBtn.click();
         }
 
         exportBtn.onclick = () => {
@@ -8008,10 +8117,12 @@
                 return;
             }
             if (state.isExporting) { stopExport(); return; }
-            triggerExport("Vibleton_Export", null);
+            if (inputBusy()) { alert('Stop the input take before recording the mix.'); return; }
+            if (!isBatching) triggerExport('VeggieLoops_Mix');
         };
 
         batchExportBtn.onclick = () => {
+            if (inputBusy() || (state.isExporting && !isBatching)) return;
             if (sceneChainRun) {
                 chainStatus.textContent = 'Stop the Scene Chain first to use Batch Scenes.';
                 return;
@@ -8031,13 +8142,14 @@
             }
 
             isBatching = true;
+            if (state.isPlaying) playBtn.click();
             currentBatchIdx = firstIdx;
             batchExportBtn.textContent = 'BATCHING...';
             batchExportBtn.classList.add('active');
 
             loadScene(currentBatchIdx);
             setTimeout(() => {
-                triggerExport("Vibleton_Batch_Export", null);
+                if (isBatching) triggerExport('VeggieLoops_Scenes');
             }, 100);
         };
 
@@ -8045,7 +8157,7 @@
             if (!state.isExporting) return;
             state.isExporting = false;
 
-            exportBtn.textContent = 'EXPORT';
+            exportBtn.textContent = 'REC MIX';
             exportBtn.classList.remove('active');
             batchExportBtn.textContent = 'BATCH SCENES';
             batchExportBtn.classList.remove('active');
@@ -8061,6 +8173,7 @@
             if (mediaRecorder && mediaRecorder.state !== 'inactive') {
                 mediaRecorder.stop();
             }
+            mediaRecorder = null;
             isBatching = false;
         }
 
@@ -8893,6 +9006,7 @@
         }
 
         function undo() {
+            if (inputBusy()) return;
             if (state.undoStack.length === 0) return;
             state.redoStack.push(JSON.stringify(getSessionData({ forUndo: true })));
             const data = JSON.parse(state.undoStack.pop());
@@ -8900,6 +9014,7 @@
         }
 
         function redo() {
+            if (inputBusy()) return;
             if (state.redoStack.length === 0) return;
             state.undoStack.push(JSON.stringify(getSessionData({ forUndo: true })));
             const data = JSON.parse(state.redoStack.pop());
@@ -8919,6 +9034,7 @@
         }
 
         function loadSession(e) {
+            if (inputBusy()) { alert('Stop audio recording first.'); e.target.value = ''; return; }
             const file = e.target.files[0];
             if (!file) return;
 
@@ -8991,7 +9107,7 @@
 
         const loadDemoButton = document.getElementById('load-demo-btn');
         loadDemoButton.onclick = async () => {
-            if (state.isExporting || state.tracks.some(track => track.lineInRecording)) {
+            if (state.isExporting || inputBusy()) {
                 alert('Stop the current export or recording before loading the demo.');
                 return;
             }
@@ -9002,7 +9118,7 @@
                 const pads = getSamplerBankPads('A');
                 const samples = await Promise.all(Object.keys(demoDrumHits).map(row => loadMCP2000Sample(getPadFileName(pads[row]))));
                 if (samples.some(sample => !sample)) throw new Error('A factory drum sample could not be loaded.');
-                if (state.isExporting || state.tracks.some(track => track.lineInRecording)) {
+                if (state.isExporting || inputBusy()) {
                     throw new Error('Stop the current export or recording and try again.');
                 }
                 if (state.isPlaying) playBtn.click();

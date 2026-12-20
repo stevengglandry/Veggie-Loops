@@ -24,12 +24,14 @@
             <button id="play-btn" data-tooltip-title="Play / Stop"
                 data-tooltip="Start or stop the global transport. All synced modulators and sequencers will follow this timing."
                 data-tooltip-hotkey="Space">PLAY</button>
-            <button id="rec-btn" data-tooltip-title="Record"
-                data-tooltip="Toggle recording. Recorded MIDI/Audio can be exported using the buttons to the right.">REC</button>
+            <button id="rec-btn" data-tooltip-title="Record MIDI"
+                data-tooltip="Arm the sequencer to capture played notes during playback.">MIDI REC</button>
+            <button id="input-btn" data-tooltip-title="Record live audio"
+                data-tooltip="Open a Line In track to record a microphone or audio interface.">MIC / LINE</button>
             <button id="click-btn" data-tooltip-title="Metronome"
                 data-tooltip="Toggle the 4/4 click track to help with timing.">CLICK</button>
             <button id="export-btn" data-tooltip-title="Export Mix"
-                data-tooltip="Record the current mix in real time using a format supported by this browser.">EXPORT</button>
+                data-tooltip="Record the master output until you press Stop. Use Mic / Line to capture a new input.">REC MIX</button>
             <button id="wav-export-btn" data-tooltip-title="Export Loop WAV"
                 data-tooltip="Render one exact-length stereo loop from built-in instruments and samples. Tails stop at the loop boundary.">EXPORT LOOP WAV</button>
             <button id="batch-export-btn" data-tooltip-title="Batch Export"
@@ -108,6 +110,7 @@
             <nav class="mobile-tabs" aria-label="Studio views">
                 <button type="button" data-mobile-view="steps" aria-pressed="true">Steps</button>
                 <button type="button" data-mobile-view="pads" aria-pressed="false">Pads</button>
+                <button type="button" data-mobile-view="audio" aria-pressed="false">Audio</button>
                 <button type="button" data-mobile-view="scenes" aria-pressed="false">Scenes</button>
                 <button type="button" data-mobile-view="project" aria-pressed="false">Project</button>
             </nav>
@@ -145,6 +148,15 @@
                 <p class="mobile-help">Tap a pad to hear it. Switch banks for another set of sounds.</p>
                 <div id="mobile-pad-grid" aria-label="Sampler pads"></div>
                 <p id="mobile-pad-info" class="mobile-help" role="status"></p>
+            </section>
+            <section id="mobile-audio" class="mobile-pane" aria-label="Record live audio" hidden>
+                <div class="mobile-kicker">MIC / LINE IN</div>
+                <div class="mobile-fields">
+                    <select id="mobile-input-track" aria-label="Audio track"></select>
+                    <button id="mobile-new-input">+ Audio</button>
+                </div>
+                <div id="mobile-input-panel"></div>
+                <p class="mobile-help">Add an audio track, then tap REC to capture a take. Arm Input checks levels. Use headphones for monitoring. Stop saves the clip to this track. Save the session to keep it.</p>
             </section>
             <section id="mobile-scenes" class="mobile-pane" aria-label="Scenes" hidden>
                 <div class="mobile-kicker">ARRANGE</div><h2>Scenes</h2>
