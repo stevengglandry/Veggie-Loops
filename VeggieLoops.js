@@ -633,12 +633,6 @@
                 notes: [], // { trackId, row, step }
                 clipboard: [] // { relRow, relStep, nl, on }
             },
-            dragSelection: {
-                active: false,
-                startStep: 0,
-                startRow: 0,
-                trackId: null
-            },
             hoveredGrid: null, // { trackId, row, step }
             lookup: {
                 tracks: new Map(),
@@ -1273,6 +1267,10 @@
             track.lineInBuffer = null;
             track.lineInClipDataUrl = typeof trackData.lineInClipDataUrl === 'string' ? trackData.lineInClipDataUrl : null;
             track.lineInClipName = typeof trackData.lineInClipName === 'string' ? trackData.lineInClipName : '';
+            if (typeId === 'lineIn' && !track.lineInClipDataUrl && typeof trackData.audioClipWav === 'string' && trackData.audioClipWav) {
+                track.lineInClipDataUrl = 'data:audio/wav;base64,' + trackData.audioClipWav;
+                track.lineInClipName ||= trackData.clipName || 'Imported take';
+            }
             track.lineInClipId = null;
             if (track.lineInClipDataUrl) {
                 // Fresh bytes (e.g. session file): register so later undo/scene
@@ -1448,6 +1446,7 @@
         }
 
         async function decodeLineInDataUrl(dataUrl) {
+            if (!/^data:[^,]*;base64,/i.test(dataUrl)) throw new Error('Expected embedded audio');
             const response = await fetch(dataUrl);
             if (!response.ok) throw new Error(`Audio data returned ${response.status}`);
             return audioCtx.decodeAudioData(await response.arrayBuffer());
@@ -1680,6 +1679,11 @@
 
         function updateLineInMeter(meter, track, waveform = null) {
             if (!meter?.isConnected) return;
+            if (!meter.offsetWidth || (!track.lineInInputStream?.active && meter.dataset.idle)) {
+                setTimeout(() => updateLineInMeter(meter, track, waveform), 200);
+                return;
+            }
+            meter.dataset.idle = track.lineInInputStream?.active ? '' : '1';
             const fill = meter.querySelector('.line-in-level-fill');
             const readout = meter.querySelector('.line-in-level-readout');
             let db = -60;
@@ -2192,6 +2196,90 @@
         });
         window.addEventListener('blur', () => document.body.classList.remove('velocity-view'));
 
+        function noteMoves(notes, dr, ds) {
+            if (!dr && !ds) return null;
+            const moves = [];
+            for (const {trackId, row, step} of notes) {
+                const track = state.lookup.tracks.get(trackId);
+                const r = row + dr, s = step + ds;
+                const data = track?.grid[row]?.[step];
+                if (!(data === true || data?.on) || !track.grid[r] || s < 0 ||
+                    s >= (track.loopMultiplier || 1) * Math.round(state.timeSignature * (track.subdiv || 4))) return null;
+                const dest = track.grid[r][s];
+                if ((dest === true || dest?.on) && !notes.some(n => n.trackId === trackId && n.row === r && n.step === s)) return null;
+                moves.push({track, row, step, r, s, data});
+            }
+            return moves;
+        }
+
+        function commitNoteMoves(moves, selected = false) {
+            if (!moves?.length) return;
+            pushUndo();
+            for (const {track, row, step} of moves) {
+                track.grid[row][step] = false;
+                markTrackCellDirty(track, row, step);
+            }
+            if (selected) state.selection.notes = moves.map(({track,r,s}) => ({trackId:track.id, row:r, step:s}));
+            for (const {track, r, s, data} of moves) {
+                track.grid[r][s] = data;
+                markTrackCellDirty(track, r, s);
+                scheduleTrackGridUpdate(track);
+            }
+        }
+
+        function startNoteDrag(event, track, row, step, selected) {
+            event.preventDefault();
+            const notes = selected ? state.selection.notes.slice() : [{trackId:track.id, row, step}];
+            const source = track.gridCells[row][step];
+            const origin = source.getBoundingClientRect();
+            const grip = event.clientX - origin.left - origin.width / 2;
+            let dragged = false, preview = [];
+            const clear = () => {
+                for (const cell of preview) cell.classList.remove('note-destination');
+                preview = [];
+            };
+            const locate = e => {
+                const cell = document.elementsFromPoint(e.clientX - grip, e.clientY)
+                    .find(el => el.classList.contains('step'));
+                if (!cell || track.gridCells?.[cell.dataset.row]?.[cell.dataset.step] !== cell) return null;
+                return noteMoves(notes, Number(cell.dataset.row) - row, Number(cell.dataset.step) - step);
+            };
+            const move = e => {
+                if (!dragged && Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 4) return;
+                dragged = true;
+                clear();
+                for (const m of locate(e) || []) {
+                    const cell = m.track.gridCells?.[m.r]?.[m.s];
+                    if (!cell) continue;
+                    cell.classList.add('note-destination');
+                    preview.push(cell);
+                }
+            };
+            const cancel = () => {
+                clear();
+                window.removeEventListener('mousemove', move);
+                window.removeEventListener('mouseup', end);
+                window.removeEventListener('blur', cancel);
+                window.removeEventListener('keydown', escape);
+            };
+            const escape = e => { if (e.key === 'Escape') cancel(); };
+            const end = e => {
+                cancel();
+                if (!source.isConnected) return;
+                if (dragged) commitNoteMoves(locate(e), selected);
+                else if (!selected && source.contains(e.target)) {
+                    pushUndo();
+                    track.grid[row][step] = false;
+                    markTrackCellDirty(track, row, step);
+                    updateTrackGrid(track);
+                }
+            };
+            window.addEventListener('mousemove', move);
+            window.addEventListener('mouseup', end);
+            window.addEventListener('blur', cancel);
+            window.addEventListener('keydown', escape);
+        }
+
         function createStepInner(track, rIdx, s) {
             const inner = document.createElement('div');
 
@@ -2208,7 +2296,7 @@
             updateVisuals();
 
             inner.onmousedown = (e) => {
-                if (isPatching) return;
+                if (isPatching || e.button !== 0) return;
                 e.stopPropagation();
 
                 const isCurrentSelected = state.selection.notes.some(n => n.trackId === track.id && n.row === rIdx && n.step === s);
@@ -2217,7 +2305,7 @@
                 const edge = Math.min(6, rect.width / 4);
                 const onEdge = instrumentTypes[track.typeId].type === 'synth' &&
                     (e.clientX - rect.left <= edge || rect.right - e.clientX <= edge);
-                pushUndo();
+                if (e.shiftKey || onEdge) pushUndo();
                 if (e.shiftKey && e.clientY - rect.top <= 5 && !onEdge) {
                     e.preventDefault();
                     const initial = noteVelocity(track.grid[rIdx][s]);
@@ -2263,66 +2351,8 @@
                     };
                     const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
                     window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
-                } else if (isCurrentSelected) {
-                    // Start Moving Selection
-                    state.dragSelection.active = true;
-                    state.dragSelection.startStep = s;
-                    state.dragSelection.startRow = rIdx;
-                    state.dragSelection.trackId = track.id;
-
-                    // Capture initial states of all selected notes
-                    const initialNotes = state.selection.notes.map(n => {
-                        const tr = state.tracks.find(t => t.id === n.trackId);
-                        return { ...n, data: JSON.parse(JSON.stringify(tr.grid[n.row][n.step])) };
-                    });
-
-                    const onMove = (me) => {
-                        if (!state.hoveredGrid) return;
-                        const ds = state.hoveredGrid.step - state.dragSelection.startStep;
-                        const dr = state.hoveredGrid.row - state.dragSelection.startRow;
-                        if (ds === 0 && dr === 0) return;
-
-                        // Clear current grid positions of selection
-                        initialNotes.forEach(n => {
-                            const tr = state.tracks.find(t => t.id === n.trackId);
-                            if (tr && tr.grid[n.row] && tr.grid[n.row][n.step]) {
-                                tr.grid[n.row][n.step] = { on: false, length: 1.0 };
-                                markTrackCellDirty(tr, n.row, n.step);
-                            }
-                        });
-
-                        // Place at new positions
-                        const newSelection = [];
-                        initialNotes.forEach(n => {
-                            const tr = state.tracks.find(t => t.id === n.trackId);
-                            const nr = n.row + dr;
-                            const ns = n.step + ds;
-                            if (tr && tr.grid[nr] && ns >= 0 && ns < 256) {
-                                tr.grid[nr][ns] = n.data;
-                                markTrackCellDirty(tr, nr, ns);
-                                newSelection.push({ trackId: n.trackId, row: nr, step: ns });
-                            }
-                        });
-
-                        state.selection.notes = newSelection;
-                        state.dragSelection.startStep += ds;
-                        state.dragSelection.startRow += dr;
-
-                        // Update all affected tracks
-                        const affectedTracks = new Set(initialNotes.map(n => n.trackId).concat(newSelection.map(n => n.trackId)));
-                        affectedTracks.forEach(tId => {
-                            const tr = state.tracks.find(t => t.id === tId);
-                            if (tr) scheduleTrackGridUpdate(tr);
-                        });
-                    };
-                    const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
-                    window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
                 } else {
-                    // Simple Delete if not selected and not shift
-                    dragDrawMode = false;
-                    track.grid[rIdx][s] = { on: false, length: 1.0 };
-                    markTrackCellDirty(track, rIdx, s);
-                    updateTrackGrid(track);
+                    startNoteDrag(e, track, rIdx, s, isCurrentSelected);
                 }
             };
             return inner;
@@ -4694,6 +4724,7 @@
                         const isLight = Math.floor(s / currentTrackSubdiv) % 2 !== 0;
                         const step = document.createElement('div'); step.className = `step ${isLight ? 'light-beat' : ''}`;
                         step.dataset.step = s;
+                        step.dataset.row = rIdx;
                         track.gridCells[rIdx][s] = step;
                         renderStepCell(step, track, rIdx, s);
                         step.onmousedown = (e) => { if (isPatching || e.shiftKey) return; pushUndo(); dragDrawMode = !(typeof track.grid[rIdx][s] === 'object' ? track.grid[rIdx][s].on : !!track.grid[rIdx][s]); track.grid[rIdx][s] = { on: dragDrawMode, length: 1.0 }; markTrackCellDirty(track, rIdx, s); updateTrackGrid(track); };
@@ -4716,12 +4747,6 @@
             if (template.type !== 'audio') trackEl.appendChild(resizer);
 
             setTimeout(() => {
-                [xyCanvas, track.adsrCanvas].forEach(c => {
-                    if (c && c.offsetWidth > 0) {
-                        c.width = c.offsetWidth * (window.devicePixelRatio || 1);
-                        c.height = c.offsetHeight * (window.devicePixelRatio || 1);
-                    }
-                });
                 if (track.xyCanvas) drawXY(track.xyCanvas, track);
             }, 0);
 
@@ -4737,19 +4762,11 @@
             step.replaceChildren();
             if (data?.on ?? data === true) step.appendChild(createStepInner(track, rIdx, s));
         }
-        function drawSamplerWaveform(sc, track) {
-            const dpr = window.devicePixelRatio || 1;
-            const w = sc.offsetWidth * dpr;
-            const h = sc.offsetHeight * dpr;
-            if (w === 0 || h === 0) return;
-            if (sc.width !== w || sc.height !== h) {
-                sc.width = w; sc.height = h;
-            }
+        const samplerLayers = new WeakMap();
+        function paintSamplerLayer(sc, track, dpr) {
             const sCtx = sc.getContext('2d');
-            const rootStyles = getComputedStyle(document.documentElement);
             const waveformYellow = '#ffea00';
             const waveformYellowDim = 'rgba(255, 234, 0, 0.2)';
-            const accentPink = rootStyles.getPropertyValue('--accent-pink').trim() || '#ff2fd6';
 
             const bg = sCtx.createLinearGradient(0, 0, 0, sc.height);
             bg.addColorStop(0, '#07070b');
@@ -4804,7 +4821,27 @@
                 }
                 sCtx.stroke();
                 sCtx.shadowBlur = 0;
+            }
+        }
 
+        function drawSamplerWaveform(sc, track) {
+            const dpr = window.devicePixelRatio || 1;
+            const w = Math.round(sc.offsetWidth * dpr);
+            const h = Math.round(sc.offsetHeight * dpr);
+            if (!w || !h) return;
+            let layer = samplerLayers.get(sc);
+            if (!layer || layer.buffer !== track.lastBuffer || sc.width !== w || sc.height !== h || layer.dpr !== dpr) {
+                const bitmap = document.createElement('canvas');
+                sc.width = bitmap.width = w;
+                sc.height = bitmap.height = h;
+                paintSamplerLayer(bitmap, track, dpr);
+                layer = { bitmap, buffer: track.lastBuffer, dpr };
+                samplerLayers.set(sc, layer);
+            }
+            const sCtx = sc.getContext('2d');
+            sCtx.drawImage(layer.bitmap, 0, 0);
+            if (track.lastBuffer) {
+                const accentPink = '#ff2a6d';
                 if (track.lastSampleStartTime) {
                     const elapsed = audioCtx.currentTime - track.lastSampleStartTime;
                     const progress = elapsed / track.lastSampleDuration;
@@ -5284,15 +5321,31 @@
         }
 
         const dropSlot = document.querySelector('.arrangement-drop-slot');
+        let draggedBlock = null;
+        function moveChainBlock(block, index) {
+            const from = state.sceneChain.indexOf(block);
+            if (sceneChainRun || from < 0 || from === index || index < 0 || index >= state.sceneChain.length) return;
+            pushUndo();
+            state.sceneChain.splice(from, 1);
+            state.sceneChain.splice(index, 0, block);
+            renderSceneChain(index, index < from ? 'earlier' : 'later');
+        }
+        function endChainDrag() {
+            draggedBlock = null;
+            chainList.querySelectorAll('.over').forEach(el => el.classList.remove('over'));
+            dropSlot.classList.remove('over');
+        }
         dropSlot.ondragover = e => {
-            if (chainAdd.disabled || !e.dataTransfer.types.includes('application/x-veggieloops-scene')) return;
+            if (!draggedBlock && (chainAdd.disabled || !e.dataTransfer.types.includes('application/x-veggieloops-scene'))) return;
             e.preventDefault();
             dropSlot.classList.add('over');
         };
         dropSlot.ondragleave = () => dropSlot.classList.remove('over');
         dropSlot.ondrop = e => {
             e.preventDefault();
-            dropSlot.classList.remove('over');
+            const moved = draggedBlock;
+            endChainDrag();
+            if (moved) return moveChainBlock(moved, state.sceneChain.length - 1);
             const id = e.dataTransfer.getData('application/x-veggieloops-scene');
             if (!/^[0-7]$/.test(id) || !state.scenes[id] || chainAdd.disabled) return;
             chainPicker.value = id;
@@ -5342,6 +5395,26 @@
             state.sceneChain.forEach((block, index) => {
                 const card = document.createElement('li');
                 card.className = 'arrangement-clip';
+                card.draggable = !running;
+                card.onpointerdown = e => { card.draggable = !running && !e.target.closest('input,button'); };
+                card.ondragstart = e => {
+                    draggedBlock = block;
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('application/x-veggieloops-block', String(index));
+                };
+                card.ondragend = endChainDrag;
+                card.ondragover = e => {
+                    if (!draggedBlock || running || draggedBlock === block) return;
+                    e.preventDefault();
+                    card.classList.add('over');
+                };
+                card.ondragleave = e => { if (!card.contains(e.relatedTarget)) card.classList.remove('over'); };
+                card.ondrop = e => {
+                    if (!draggedBlock) return;
+                    e.preventDefault();
+                    moveChainBlock(draggedBlock, index);
+                    endChainDrag();
+                };
                 const label = `Block ${index + 1}, Scene ${block.scene + 1}`;
                 card.setAttribute('aria-label', label);
                 if (sceneChainRun?.index === index) {
@@ -5379,10 +5452,7 @@
                     card.append(button);
                 }
                 function move(offset) {
-                    pushUndo();
-                    state.sceneChain.splice(index, 1);
-                    state.sceneChain.splice(index + offset, 0, block);
-                    renderSceneChain(index + offset, offset < 0 ? 'earlier' : 'later');
+                    moveChainBlock(block, index + offset);
                 }
                 addButton('earlier', '‹', 'Move earlier', index === 0, () => move(-1));
                 addButton('later', '›', 'Move later', index === state.sceneChain.length - 1, () => move(1));
@@ -5527,6 +5597,32 @@
             });
         }
 
+        function applyRandomizerFills(track, steps, subdivision, makeNote, pickRow, tonalRows) {
+            const amount = track.randFill || 0;
+            if (amount <= 0 || Math.random() >= amount || steps < 2) return;
+            const drum = instrumentTypes[track.typeId].type === 'drum';
+            const rows = track.grid.map((_, i) => i);
+            const accents = drum ? rows.filter(i => /snare|hat|clap|tom|rim/i.test(getTrackRowDrumName(track, i))) : [];
+            const lanes = drum ? (accents.length ? accents : rows) : (tonalRows.length ? tonalRows : rows);
+            if (!lanes.length) return;
+            const start = drum ? Math.floor(Math.random() * lanes.length) : Math.max(0, lanes.indexOf(pickRow()));
+            const count = Math.min(steps, Math.max(2, Math.round(subdivision * (0.5 + amount))));
+            const stride = Math.max(1, Math.round(subdivision / (amount > 0.65 ? 4 : 2)));
+            for (let i = 0; i < count; i++) {
+                const rise = i / (count - 1);
+                if (i % stride && rise < 1 && Math.random() > amount * rise) continue;
+                const lane = drum ? lanes[(start + Math.floor(i / 2)) % lanes.length]
+                    : lanes[Math.max(0, start - Math.round(rise * amount * 5))];
+                const s = steps - count + i;
+                const old = track.grid[lane][s];
+                if (old === true || old?.on) continue;
+                const note = makeNote(true);
+                if (!drum) note.length = Math.max(0.25, Math.min(1, note.length * (1 - rise * 0.5)));
+                note.velocity = 0.62 + rise * 0.38;
+                track.grid[lane][s] = note;
+            }
+        }
+
         function randomizeTrack(track) {
             pushUndo();
             const template = instrumentTypes[track.typeId];
@@ -5537,6 +5633,7 @@
             const dens = track.randDensity || 0.5;
             const spread = track.randSpread !== undefined ? track.randSpread : 0.5;
             const randMode = track.randMode || 'replace';
+            const original = randMode === 'add' ? track.grid.map(row => row.slice()) : null;
             const rl = track.randNoteLen || 0;
             const rj = track.randJitter || 0;
             const rg = track.randGliss || 0;
@@ -5688,13 +5785,11 @@
                     }
                     break;
             }
-            if (style !== 'euclidean' && Math.random() < track.randFill) {
-                const size = Math.min(steps, 4, Math.round(currentTrackSubdiv));
-                for (let i = 0; i < size; i++) {
-                    const lane = template.type === 'drum' ? [1, 8, 9, 1][i] : getMusicalRandRow();
-                    track.grid[lane][steps - size + i] = getRandNoteData(true);
-                }
-            }
+            if (style !== 'euclidean') applyRandomizerFills(track, steps, currentTrackSubdiv,
+                getRandNoteData, getMusicalRandRow, tonalRandomizerRows);
+            original?.forEach((row, r) => row.forEach((note, s) => {
+                if (note === true || note?.on) track.grid[r][s] = note;
+            }));
             markTrackGridDirty(track);
             updateTrackGrid(track);
         }
@@ -6662,17 +6757,9 @@
             let x = track.xy.x;
             let y = track.xy.y;
 
-            const progress = (state.currentStep % state.totalSteps) / state.totalSteps;
-
-            // Apply Drawer Modulation
-            if (track.modLinks.x) {
-                const drw = state.lookup.drawers.get(track.modLinks.x);
-                if (drw) x = Math.max(0, Math.min(1, x + (getDrawerValueAt(drw, progress) - 0.5) * 0.8));
-            }
-            if (track.modLinks.y) {
-                const drw = state.lookup.drawers.get(track.modLinks.y);
-                if (drw) y = Math.max(0, Math.min(1, y + (getDrawerValueAt(drw, progress) - 0.5) * 0.8));
-            }
+            // The scheduler writes connected modulation values into track.xy.
+            x = Math.max(0, Math.min(1, x));
+            y = Math.max(0, Math.min(1, y));
 
             // Logarithmic mapping for frequency (20Hz to 20kHz)
             const minF = 20, maxF = 20000;
@@ -7612,17 +7699,23 @@
             return val;
         }
 
+        function getDrawerCycleSteps(drawer) {
+            const track = state.lookup.tracks.get(drawer.connection);
+            const steps = state.totalSteps * (track?.loopMultiplier || 1);
+            return Math.max(1, steps / Math.max(0.25, drawer.waveRate || 1));
+        }
+
+        function getDrawerProgress(drawer, time) {
+            if (drawer.sync === false) return (time * (drawer.waveRate || 1)) % 1;
+            const steps = getDrawerCycleSteps(drawer);
+            return (state.currentStep % steps) / steps;
+        }
+
         function applyModulation(time, stepDuration) {
             state.drawers.forEach(drawer => {
                 if (!drawer.connection) return;
 
-                let progress;
-                if (drawer.sync !== false) {
-                    const cycleSteps = state.totalSteps / (drawer.waveRate || 1);
-                    progress = (state.currentStep % cycleSteps) / cycleSteps;
-                } else {
-                    progress = (time * (drawer.waveRate || 1)) % 1;
-                }
+                const progress = getDrawerProgress(drawer, time);
 
                 const targetTrack = state.lookup.tracks.get(drawer.connection);
                 const targetFx = state.lookup.fxUnits.get(drawer.connection);
@@ -7639,13 +7732,9 @@
                     if (drawer.modTarget === 'x') {
                         targetTrack.xy.x = val;
                         applyTrackFilter(targetTrack, time);
-                        const xyCanvas = document.getElementById(`xy_${targetTrack.id}`);
-                        if (xyCanvas) drawXY(xyCanvas, targetTrack);
                     } else if (drawer.modTarget === 'y') {
                         targetTrack.xy.y = val;
                         applyTrackFilter(targetTrack, time);
-                        const xyCanvas = document.getElementById(`xy_${targetTrack.id}`);
-                        if (xyCanvas) drawXY(xyCanvas, targetTrack);
                     } else if (drawer.modTarget === 'volume') {
                         targetTrack.gainNode.gain.setTargetAtTime(val * targetTrack.volume, time, 0.05);
                     } else if (drawer.modTarget === 'pan') {
@@ -7653,19 +7742,13 @@
                     } else if (drawer.modTarget === 'decay' && targetTrack.adsr) {
                         const baseDecay = targetTrack.adsrDefaults ? targetTrack.adsrDefaults.d : 0.5;
                         targetTrack.adsr.d = Math.max(0.005, baseDecay + (val - 0.5) * baseDecay * 1.5);
-                        const adsrCanvas = document.getElementById(`adsr_${targetTrack.id}`);
-                        if (adsrCanvas) drawADSR(adsrCanvas, targetTrack.adsr, targetTrack, state.activeTrackId === state.tracks.indexOf(targetTrack));
                     } else if (drawer.modTarget === 'sustain' && targetTrack.adsr) {
                         targetTrack.adsr.s = Math.max(0, Math.min(1, val));
-                        const adsrCanvas = document.getElementById(`adsr_${targetTrack.id}`);
-                        if (adsrCanvas) drawADSR(adsrCanvas, targetTrack.adsr, targetTrack, state.activeTrackId === state.tracks.indexOf(targetTrack));
                     } else if (drawer.modTarget === 'adsr' && targetTrack.adsr) {
                         const baseA = targetTrack.adsrDefaults ? targetTrack.adsrDefaults.a : 0.1;
                         const baseR = targetTrack.adsrDefaults ? targetTrack.adsrDefaults.r : 0.4;
                         targetTrack.adsr.a = Math.max(0.005, baseA + (val - 0.5) * baseA * 1.5);
                         targetTrack.adsr.r = Math.max(0.005, baseR + (val - 0.5) * baseR * 1.5);
-                        const adsrCanvas = document.getElementById(`adsr_${targetTrack.id}`);
-                        if (adsrCanvas) drawADSR(adsrCanvas, targetTrack.adsr, targetTrack, state.activeTrackId === state.tracks.indexOf(targetTrack));
                     } else if (drawer.modTarget === 'wobble') {
                         // Modulate the LFO/Wobble rate
                         const baseRate = (state.bpm / 60) * 2; // Default 8th notes
@@ -8552,13 +8635,7 @@
 
             // --- Playhead ---
             if (state.isPlaying) {
-                let progress;
-                if (drawer.sync !== false) {
-                    const cycleSteps = state.totalSteps / (drawer.waveRate || 1);
-                    progress = (state.currentStep % cycleSteps) / cycleSteps;
-                } else {
-                    progress = (audioCtx.currentTime * (drawer.waveRate || 1)) % 1;
-                }
+                const progress = getDrawerProgress(drawer, audioCtx.currentTime);
                 const phX = progress * w;
 
                 // Playhead Line
@@ -8582,18 +8659,17 @@
 
         function generateWaveformPoints(drawer) {
             const numPoints = 256;
-            drawer.points = [];
             const type = drawer.waveType;
-            const rate = drawer.sync ? (drawer.waveRate || 1) : 1;
             if (type === 'none') return;
+            drawer.points = [];
 
             for (let i = 0; i <= numPoints; i++) {
                 const x = i / numPoints;
                 let y = 0.5;
-                if (type === 'sine') y = (Math.sin(x * Math.PI * 2 * rate) + 1) / 2;
-                else if (type === 'saw') y = (x * rate) % 1;
-                else if (type === 'tri') y = Math.abs((x * rate * 2) % 2 - 1);
-                else if (type === 'rect') y = (x * rate) % 1 > 0.5 ? 1 : 0;
+                if (type === 'sine') y = (Math.sin(x * Math.PI * 2) + 1) / 2;
+                else if (type === 'saw') y = x;
+                else if (type === 'tri') y = Math.abs(x * 2 - 1);
+                else if (type === 'rect') y = x > 0.5 ? 1 : 0;
 
                 drawer.points.push({ x: x, y: 1 - y });
             }
@@ -8614,7 +8690,7 @@
             modeBtn.textContent = drawer.mode === 'pad' ? 'XY' : 'CV';
             modeBtn.style.padding = '0 6px'; modeBtn.style.fontSize = '0.55rem';
             modeBtn.style.flex = '0 0 auto';
-            modeBtn.onclick = () => { drawer.mode = drawer.mode === 'pad' ? 'curve' : 'pad'; renderDrawers(); };
+            modeBtn.onclick = () => { pushUndo(); drawer.mode = drawer.mode === 'pad' ? 'curve' : 'pad'; renderDrawers(); };
             modeBtn.setAttribute('data-tooltip-title', 'Modulator Mode');
             modeBtn.setAttribute('data-tooltip', 'CV: Draw custom curves or LFOs.\nXY: Use the touch-pad for manual modulation.');
             return modeBtn;
@@ -8638,6 +8714,7 @@
                 { val: 'volume', label: 'Volume Mod' },
                 { val: 'pan', label: 'Panning' },
                 { val: 'decay', label: 'ADSR: Decay' },
+                { val: 'sustain', label: 'ADSR: Sustain' },
                 { val: 'adsr', label: 'ADSR: A/R' },
                 { val: 'wobble', label: 'Wobble Rate' },
                 { val: 'time', label: 'FX Time/Rate' },
@@ -8653,6 +8730,18 @@
                 select.appendChild(opt);
             });
             select.setAttribute('data-tooltip-title', 'Modulation Target');
+            select.onchange = () => {
+                pushUndo();
+                const track = state.lookup.tracks.get(drawer.connection);
+                if (track) {
+                    for (const { key } of MOD_LINK_PREFIXES) {
+                        if (track.modLinks[key] === drawer.id) track.modLinks[key] = null;
+                    }
+                    if (Object.hasOwn(track.modLinks, select.value)) track.modLinks[select.value] = drawer.id;
+                }
+                drawer.modTarget = select.value;
+                updateFixedCables();
+            };
             select.setAttribute('data-tooltip', 'Select which parameter of the connected track or effect this drawer will control.');
             return select;
         }
@@ -8668,6 +8757,7 @@
                 waveSelect.appendChild(opt);
             });
             waveSelect.onchange = (e) => {
+                pushUndo();
                 drawer.waveType = e.target.value;
                 generateWaveformPoints(drawer);
                 const canvas = document.getElementById(`canvas_${drawer.id}`);
@@ -8681,9 +8771,11 @@
             syncBtn.textContent = drawer.sync ? 'SYNC' : 'FREE';
             syncBtn.style.cssText = 'font-size:0.5rem; padding:1px 4px; margin-left:8px; background: ' + (drawer.sync ? 'var(--accent-cyan)' : 'var(--surface)') + '; color: ' + (drawer.sync ? '#000' : 'var(--text-dim)') + '; border: 1px solid var(--glass-border); border-radius: 3px; cursor: pointer;';
             syncBtn.onclick = () => {
+                pushUndo();
                 drawer.sync = !drawer.sync;
-                if (!drawer.sync) { if (drawer.waveRate > 50) drawer.waveRate = 5; } else { drawer.waveRate = Math.floor(drawer.waveRate) || 1; }
-                generateWaveformPoints(drawer);
+                const quantum = drawer.sync ? 0.25 : 0.1;
+                drawer.baseRate = drawer.waveRate = Math.min(drawer.sync ? 16 : 20,
+                    Math.max(quantum, Math.round(drawer.waveRate / quantum) * quantum));
                 renderDrawers();
             };
             syncBtn.setAttribute('data-tooltip-title', 'Tempo Sync');
@@ -8705,14 +8797,9 @@
                 drawer.waveRate = parseFloat(e.target.value);
                 drawer.baseRate = drawer.waveRate; // Update base rate for modulation
                 rateWrap.querySelector('span:last-child').textContent = drawer.waveRate;
-                if (drawer.sync && drawer.waveType !== 'none') {
-                    generateWaveformPoints(drawer);
-                    const canvas = document.getElementById(`canvas_${drawer.id}`);
-                    if (canvas) drawDrawer(canvas, drawer);
-                }
             };
             rateWrap.setAttribute('data-tooltip-title', 'Modulation Rate');
-            rateWrap.setAttribute('data-tooltip', drawer.sync ? 'Tempo-synced speed (1=1 bar, 4=1/4 note).' : 'Free-running frequency in Hertz.');
+            rateWrap.setAttribute('data-tooltip', drawer.sync ? 'Cycles per linked track loop. For unlinked drawers and effects, cycles per bar.' : 'Free-running frequency in Hertz.');
             return rateWrap;
         }
 
@@ -8753,10 +8840,11 @@
             randBtn.onclick = () => {
                 const canvas = document.getElementById(`canvas_${drawer.id}`);
                 if (canvas) {
+                    pushUndo();
                     drawer.waveType = ['sine', 'saw', 'tri', 'rect'][Math.floor(Math.random() * 4)];
-                    drawer.waveRate = 1 + Math.floor(Math.random() * 8);
+                    drawer.baseRate = drawer.waveRate = 1 + Math.floor(Math.random() * 8);
                     generateWaveformPoints(drawer);
-                    drawDrawer(canvas, drawer);
+                    renderDrawers();
                 }
             };
             return randBtn;
@@ -8825,12 +8913,14 @@
             content.appendChild(canvas);
             const hint = document.createElement('div');
             hint.style.cssText = 'padding:4px 8px; font-size:0.6rem; color:#444;';
-            hint.innerHTML = `<strong style="color:var(--text-dim)">${drawer.sync ? '1 BAR' : 'FREE'}</strong> | PAINT CURVE TO MODIFY`;
+            hint.textContent = drawer.mode === 'pad' ? 'DRAG TO CONTROL X/Y' : (drawer.sync ? 'SYNC' : 'FREE') + ' | DRAG TO DRAW CURVE';
+            hint.style.color = 'var(--text-dim)';
             return { content, canvas, hint };
         }
 
         function _setupDrawerCanvasInteractions(drawer, canvas) {
             canvas.onmousedown = (e) => {
+                pushUndo();
                 const rect = canvas.getBoundingClientRect();
                 const pt = { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height };
                 activeDrawingDrawerId = drawer.id;
@@ -8931,6 +9021,11 @@
                 const syncBtn = _createDrawerSyncBtn(drawer);
                 const rateWrap = _createDrawerRateWrap(drawer);
                 const depthWrap = _createDrawerDepthWrap(drawer);
+                for (const wrap of [rateWrap, depthWrap]) {
+                    const input = wrap.querySelector('input');
+                    input.onpointerdown = pushUndo;
+                    input.onkeydown = e => { if (!e.repeat && /^(Arrow|Home|End|Page)/.test(e.key)) pushUndo(); };
+                }
                 const randBtn = _createDrawerRandBtn(drawer);
 
                 row2.append(waveSelect, syncBtn, rateWrap, depthWrap);
@@ -8989,8 +9084,25 @@
 
         window.addEventListener('mouseup', () => { activeDrawingDrawerId = null; });
 
-        function drawVisuals() {
+        const graphSignatures = new WeakMap();
+        function graphChanged(canvas, values) {
+            if (!canvas?.offsetWidth || !canvas.offsetHeight) return false;
+            const signature = [canvas.offsetWidth, canvas.offsetHeight, devicePixelRatio, ...values].join('|');
+            if (graphSignatures.get(canvas) === signature) return false;
+            graphSignatures.set(canvas, signature);
+            return true;
+        }
+
+        let lastVisualFrame = -Infinity;
+        let liveVisualsUntil = 0;
+        function drawVisuals(now = performance.now()) {
             requestAnimationFrame(drawVisuals);
+            if (document.hidden) return;
+            if (state.isPlaying || state.activeNotes.size || activeDrawingDrawerId || masterMeterState.peak > 0.01) {
+                liveVisualsUntil = now + 350;
+            }
+            if (now - lastVisualFrame < (now < liveVisualsUntil ? 16 : 250)) return;
+            lastVisualFrame = now;
             masterAnalyser.getByteTimeDomainData(masterDataArray);
             oscCtx.fillStyle = 'rgba(5, 5, 7, 0.2)'; oscCtx.fillRect(0, 0, oscCanvas.width, oscCanvas.height);
             oscCtx.lineWidth = 2; oscCtx.strokeStyle = 'var(--accent-cyan)';
@@ -9056,16 +9168,24 @@
                     fill.style.boxShadow = `0 0 5px ${fill.style.background}`;
                 }
 
-                // Update Filter Graph (animates with modulation)
-                if (track.xyCanvas) drawXY(track.xyCanvas, track);
+                if (track.minimized) return;
+                const filter = track.filterNode;
+                if (filter && graphChanged(track.xyCanvas, [track.xy.x, track.xy.y, filter.type,
+                    filter.frequency.value, filter.Q.value, filter.gain.value])) drawXY(track.xyCanvas, track);
 
-                // Update Sampler Waveform
-                if (track.typeId === 'drumSet' && !track.minimized && track.samplerCanvas) {
-                    drawSamplerWaveform(track.samplerCanvas, track);
+                if (track.typeId === 'drumSet' && track.samplerCanvas) {
+                    const canvas = track.samplerCanvas;
+                    const layer = samplerLayers.get(canvas);
+                    const active = peak > 0 || audioCtx.currentTime < track.lastSampleStartTime + track.lastSampleDuration;
+                    if (graphChanged(canvas, [active]) || active || layer?.buffer !== track.lastBuffer) {
+                        drawSamplerWaveform(canvas, track);
+                    }
                 }
 
-                if (track.adsrCanvas && !track.minimized) {
-                    drawADSR(track.adsrCanvas, track.adsr, track, state.activeTrackId === index);
+                const env = track.adsr;
+                const selected = state.activeTrackId === index;
+                if (env && track.adsrCanvas && graphChanged(track.adsrCanvas, [selected, env.a, env.d, env.s, env.r, getADSRGateBeats(track)])) {
+                    drawADSR(track.adsrCanvas, env, track, selected);
                 }
             });
 
@@ -9083,7 +9203,7 @@
 
             state.drawers.forEach(drawer => {
                 const canvas = document.getElementById(`canvas_${drawer.id}`);
-                if (canvas && !drawer.minimized) drawDrawer(canvas, drawer);
+                if (!drawer.minimized && canvas?.offsetWidth) drawDrawer(canvas, drawer);
             });
         }
 
@@ -9112,6 +9232,16 @@
                 drawers: state.drawers.map(d => ({
                     id: d.id,
                     connection: d.connection,
+                    modTarget: d.modTarget,
+                    modSource: d.modSource,
+                    modSourceTarget: d.modSourceTarget,
+                    modAmount: d.modAmount,
+                    waveType: d.waveType,
+                    waveRate: d.waveRate,
+                    baseRate: d.baseRate,
+                    sync: d.sync,
+                    height: d.height,
+                    padPos: d.padPos && { ...d.padPos },
                     points: JSON.parse(JSON.stringify(d.points)),
                     mode: d.mode,
                     minimized: d.minimized
@@ -9181,7 +9311,7 @@
 
             // 5. Restore Drawers
             if (data.drawers) {
-                state.drawers = data.drawers.map(dData => ({ ...dData }));
+                state.drawers = data.drawers.map(d => ({ ...createDrawer(), ...d, baseRate: d.baseRate ?? d.waveRate ?? 1 }));
             }
 
             refreshLookupMap();
@@ -9219,13 +9349,42 @@
         }
 
         // --- Session Management (File I/O) ---
-        function saveSession() {
+        async function embedWavTakes(session) {
+            const converted = new Map();
+            const tracks = session.tracks.concat(session.scenes.flatMap(scene => scene?.tracks || []));
+            for (const track of tracks) {
+                const url = track.lineInClipDataUrl;
+                if (track.typeId !== 'lineIn' || !url || url.startsWith('data:audio/wav;')) continue;
+                if (!converted.has(url)) {
+                    const buffer = state.tracks.find(t => t.lineInClipDataUrl === url)?.lineInBuffer
+                        || await decodeLineInDataUrl(url);
+                    const wav = await encodeLoopWav(buffer).arrayBuffer();
+                    converted.set(url, arrayBufferToDataUrl(wav, 'audio/wav'));
+                }
+                track.lineInClipDataUrl = converted.get(url);
+            }
+        }
+
+        async function saveSession(portable = false) {
+            if (inputBusy()) return alert('Stop audio recording before saving the session.');
             const sessionData = getSessionData();
+            if (portable) {
+                const buttons = ['save-btn', 'mobile-portable'].map(id => document.getElementById(id));
+                buttons.forEach(b => b.disabled = true);
+                try {
+                    await embedWavTakes(sessionData);
+                } catch (error) {
+                    alert('Could not convert a take to WAV. Use Save Session to keep the original audio. ' + error.message);
+                    return;
+                } finally {
+                    buttons.forEach(b => b.disabled = false);
+                }
+            }
             const blob = new Blob([JSON.stringify(sessionData, null, 2)], { type: 'application/json' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `VeggieLoops_Session_${new Date().toISOString().slice(0, 10)}.json`;
+            a.download = `VeggieLoops_${portable ? 'Portable_' : ''}Session_${new Date().toISOString().slice(0, 10)}.json`;
             a.click();
             URL.revokeObjectURL(url);
         }
@@ -9256,7 +9415,8 @@
             }
         });
 
-        document.getElementById('save-btn').onclick = saveSession;
+        document.getElementById('save-btn').onclick = e => saveSession(e.shiftKey);
+        document.getElementById('mobile-portable').onclick = () => saveSession(true);
         document.getElementById('load-btn').onclick = () => document.getElementById('session-load-input').click();
         document.getElementById('session-load-input').onchange = loadSession;
 

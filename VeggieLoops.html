@@ -38,7 +38,7 @@
                 data-tooltip="Automatically record and export all scenes in your project sequentially.">BATCH
                 SCENES</button>
             <button id="save-btn" data-tooltip-title="Save Session"
-                data-tooltip="Download a .json file containing all your tracks, patterns, and modulation settings.">SAVE
+                data-tooltip="Save your project as JSON. Shift-click to include recorded takes as WAV for other browsers (larger file).">SAVE
                 SESSION</button>
             <button id="load-btn" data-tooltip-title="Load Session"
                 data-tooltip="Upload a previously saved .json session file to restore your work.">LOAD SESSION</button>
@@ -132,6 +132,7 @@
                     <button id="mobile-zoom-out" aria-label="Zoom out">−</button>
                     <button id="mobile-zoom-in" aria-label="Zoom in">+</button>
                     <button id="mobile-paint" aria-pressed="false">Paint</button>
+                    <button id="mobile-move" aria-pressed="false">Move</button>
                     <button id="mobile-length" aria-pressed="false">Length</button>
                     <button id="mobile-velocity" aria-pressed="false" aria-label="Velocity">Vel</button>
                     <button id="mobile-focus" aria-pressed="false">Focus</button>
@@ -183,6 +184,7 @@
                     <button type="button" data-mobile-action="load-btn">Open session</button>
                     <button type="button" data-mobile-action="export-btn">Record live mix</button>
                     <button type="button" data-mobile-action="click-btn" aria-pressed="false">Metronome</button>
+                    <button type="button" id="mobile-portable" style="grid-column: 1 / -1">Save portable session · WAV takes</button>
                 </div>
                 <p class="mobile-help">Open the studio on a wider screen for the full mixer, effects, and patch cables.</p>
             </section>
@@ -235,39 +237,40 @@
             </div>
 
             <div class="hotkey-list">
-                <div class="hotkey-item"><span class="hotkey-desc">Fill Quarter Notes</span> <span
-                        class="hotkey-key">1</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Fill Eighth Notes</span> <span
-                        class="hotkey-key">2</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Fill 16th Notes</span> <span
-                        class="hotkey-key">3</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Fill Offbeats</span> <span
-                        class="hotkey-key">4</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Fill by 3 (Triplets)</span> <span
-                        class="hotkey-key">5</span></div>
-                <div style="border-bottom: 1px solid rgba(255,255,255,0.05); margin: 5px 0;"></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Resize Note End</span> <span
-                        class="hotkey-key">Shift + Drag Right Edge</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Move Note Start</span> <span
-                        class="hotkey-key">Shift + Drag Left Edge</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Reset FX to Defaults</span> <span
-                        class="hotkey-key">↺ Button</span></div>
-                <div style="border-bottom: 1px solid rgba(255,255,255,0.05); margin: 5px 0;"></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Note velocity</span><span class="hotkey-key">Shift + Drag top edge</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Mute / Solo</span><span class="hotkey-key">M / Slash</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Next / previous track</span><span class="hotkey-key">Tab / Shift + Tab</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Octave Up / Down</span> <span class="hotkey-key">X /
-                        Z</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Play / Stop</span> <span
-                        class="hotkey-key">Space</span></div>
-                <div style="border-bottom: 1px solid rgba(255,255,255,0.05); margin: 5px 0;"></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Save Scene</span> <span class="hotkey-key">Shift +
-                        Click Scene #</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Load Scene</span> <span class="hotkey-key">Click
-                        Scene #</span></div>
-                <div class="hotkey-item"><span class="hotkey-desc">Toggle Minimize</span> <span
-                        class="hotkey-key">Double-Click Header</span></div>
-
+                <section>
+                    <h3>Transport &amp; tracks</h3>
+                    <div class="hotkey-item"><span class="hotkey-desc">Play or stop</span><span class="hotkey-key">Space</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Silence notes</span><span class="hotkey-key">Esc</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Next / previous track</span><span class="hotkey-key">Tab / Shift + Tab</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Mute / solo</span><span class="hotkey-key">M / Slash</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Octave up / down</span><span class="hotkey-key">X / Z</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Minimize track</span><span class="hotkey-key">Double-click header</span></div>
+                </section>
+                <section>
+                    <h3>Notes</h3>
+                    <div class="hotkey-item"><span class="hotkey-desc">Add or delete</span><span class="hotkey-key">Click</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Move to empty step</span><span class="hotkey-key">Drag center</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Resize synth note</span><span class="hotkey-key">Drag either edge</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">View velocity</span><span class="hotkey-key">Hold Shift</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Adjust velocity</span><span class="hotkey-key">Shift + drag top</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Undo / redo</span><span class="hotkey-key">Ctrl + Z / Y</span></div>
+                </section>
+                <section>
+                    <h3>Quick fills</h3>
+                    <div class="hotkey-item"><span class="hotkey-desc">Quarter notes</span><span class="hotkey-key">1</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Eighth notes</span><span class="hotkey-key">2</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Sixteenth notes</span><span class="hotkey-key">3</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Offbeats</span><span class="hotkey-key">4</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Every third step</span><span class="hotkey-key">5</span></div>
+                </section>
+                <section>
+                    <h3>Scenes &amp; sessions</h3>
+                    <div class="hotkey-item"><span class="hotkey-desc">Save scene</span><span class="hotkey-key">Shift + click slot</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Load scene</span><span class="hotkey-key">Click slot</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Add scene to chain</span><span class="hotkey-key">Drag to +</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Reorder blocks</span><span class="hotkey-key">Drag scene title</span></div>
+                    <div class="hotkey-item"><span class="hotkey-desc">Save with WAV takes</span><span class="hotkey-key">Shift + Save Session</span></div>
+                </section>
             </div>
 
             <button onclick="toggleHelp()" data-tooltip-title="Close Help"

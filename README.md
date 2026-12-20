@@ -22,6 +22,8 @@ The app entry point lives in `VeggieLoops.html`, with static defaults in `Veggie
 
 ## Recording
 
+For a project that travels between browsers, **Shift-click Save Session** on desktop or choose **Project → Save portable session** on mobile. This downloads a larger JSON file with recorded and imported takes as WAV, including takes used in saved scenes. Regular saves keep the original audio format. Both open with Load Session.
+
 - **Mic / Line** opens a desktop audio track. On phones, use **Audio → + Audio**. Select a device or use the default. **Arm Input** checks the signal without sending it to the speakers. Use headphones if you turn on **MON**.
 - **REC** starts a microphone or interface take. **Stop** releases the device and places the waveform on the track. Each track holds one take. Playback starts at the first step and repeats after enough whole bars to fit the recording at the current tempo. **Save Session** keeps the audio in the downloaded JSON. Use HTTPS or localhost and allow microphone access.
 - **Rec Mix** (mobile **Project → Record live mix**) records the master output until you stop recording or stop playback. It downloads the browser's audio format. **MIDI Rec** captures played notes during playback. **Export Loop WAV** renders a fixed loop from built-in instruments and samples.
@@ -34,7 +36,11 @@ New instrument patterns span two bars. Saved sessions keep their loop lengths. O
 
 Use **Vel** and drag vertically on a note to adjust its level. On desktop, hold Shift and drag from the top edge. On **Pads**, tap **Record steps** to start playback and capture quantized hits. Stop the transport to finish.
 
-On phones, **Steps** shows a bar of drum lanes or piano-roll pitches. Tap a cell to toggle it, swipe to scroll, and tap a row label to audition it or change its drum sound. Choose the bar, loop length, and subdivision above the grid. **Paint** draws or erases a run of steps and **Length** stretches a note to the right. Tap the active tool again to scroll. **Focus** frees up space for the grid. On desktop, drag either edge of a synth note to resize it.
+On phones, **Steps** shows one bar of drum lanes or piano-roll pitches. Tap a cell to toggle it, swipe to scroll, and tap a row label to audition it or change its drum sound. Choose the bar, loop length, and subdivision above the grid. **Paint** draws or erases steps. **Move** drags a note to an empty cell. **Length** stretches it to the right. **Vel** adjusts velocity with a vertical drag. Tap the active tool again to scroll. **Focus** frees up space for the grid.
+
+On desktop, drag a note by its center to move it or click to delete it. Drag a synth note's edge to resize it. Shift-drag the top to change velocity. Drag a Scene Chain block by its title to reorder it, or use the arrow buttons.
+
+Synced modulation rates count cycles per connected track loop. A rate of 2 on a four-bar track plays two cycles over four bars. Unlinked drawers and effects use one bar as the reference. Free mode uses Hz.
 
 **Pads** plays the Drum Set sampler, **Scenes** saves without Shift-click and uses the same Scene Chain, and **Project** adds instruments and offers the demo, session files, and WAV export. The phone view edits the same session as desktop. Use a wider screen for the full rack, mixer, and patching tools.
 
@@ -73,6 +79,8 @@ http://127.0.0.1:4399/VeggieLoops.html
 ```
 
 ## Testing
+
+With Node.js and Microsoft Edge installed, run `npm ci` inside `tests` once to install the test dependencies.
 
 Run the Playwright regression suite from the repo root:
 

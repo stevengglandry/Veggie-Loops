@@ -43,7 +43,7 @@
     byId('mobile-zoom-out').onclick = () => changeZoom(-1);
     byId('mobile-zoom-in').onclick = () => changeZoom(1);
     changeZoom(0);
-    const editTools = ['paint', 'length', 'velocity'];
+    const editTools = ['paint', 'move', 'length', 'velocity'];
     for (const tool of editTools) {
         byId('mobile-' + tool).onclick = () => {
             mode = mode === tool ? 'tap' : tool;
@@ -55,6 +55,7 @@
     function showHint() {
         info.textContent = mode === 'length' ? 'Drag right from a note to set its length. Tap for one step.'
             : mode === 'velocity' ? 'Drag up or down on a note to change its volume.'
+            : mode === 'move' ? 'Drag a note to an empty step or another row.'
             : mode === 'paint' ? 'Drag to draw or erase. Turn Paint off to scroll.'
             : 'Tap a step to toggle. Tap a row to hear it. Swipe to scroll.';
     }
@@ -250,13 +251,20 @@
         const cell = e.target._mobileCell;
         if (mode === 'tap' || !cell || paint || e.button !== 0) return;
         e.preventDefault();
-        if (mode === 'velocity' && !cell.length) return;
-        pushUndo();
+        if ((mode === 'velocity' || mode === 'move') && !cell.length) return;
+        if (mode !== 'move') pushUndo();
         paint = { id: e.pointerId, cell, last: cell, on: mode === 'length' || !cell.length,
             startY:e.clientY, velocity:cell.velocity };
         stepGrid.setPointerCapture(e.pointerId);
-        if (mode !== 'velocity') applyCell(cell, paint.on);
+        if (mode !== 'velocity' && mode !== 'move') applyCell(cell, paint.on);
     });
+    function moveTarget(e) {
+        const from = paint.cell;
+        const target = document.elementFromPoint(e.clientX, e.clientY)?._mobileCell;
+        if (from.track !== target?.track) return null;
+        return noteMoves([{trackId:from.track.id, row:from.lane, step:from.index}],
+            target.lane - from.lane, target.index - from.index);
+    }
     stepGrid.addEventListener('pointermove', e => {
         if (paint?.id !== e.pointerId) return;
         if (mode === 'velocity') {
@@ -267,6 +275,12 @@
             return;
         }
         const target = document.elementFromPoint(e.clientX, e.clientY)?._mobileCell;
+        if (mode === 'move') {
+            paint.last?.button.classList.remove('note-destination');
+            paint.last = moveTarget(e) ? target : null;
+            paint.last?.button.classList.add('note-destination');
+            return;
+        }
         if (!target || target === paint.last) return;
         if (mode === 'length') {
             applyCell(paint.cell, true, Math.max(1, target.index - paint.cell.index + 1));
@@ -283,7 +297,12 @@
         paint.last = target;
     });
     for (const event of ['pointerup','pointercancel','lostpointercapture']) {
-        stepGrid.addEventListener(event, e => { if (paint?.id === e.pointerId) paint = null; });
+        stepGrid.addEventListener(event, e => {
+            if (paint?.id !== e.pointerId) return;
+            paint.last?.button.classList.remove('note-destination');
+            if (mode === 'move' && event === 'pointerup') commitNoteMoves(moveTarget(e));
+            paint = null;
+        });
     }
     stepGrid.addEventListener('touchstart',e=>{
         if(e.touches.length===2 && mode === 'tap'){pinch={distance:Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY),zoom};e.preventDefault();}

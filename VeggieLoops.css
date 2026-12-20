@@ -1926,7 +1926,7 @@
             border: 1px solid var(--glass-border);
             border-radius: 12px;
             padding: 24px;
-            max-width: 450px;
+            max-width: 720px;
             width: 90%;
             box-shadow: 0 20px 40px rgba(0, 0, 0, 0.6);
         }
@@ -1941,16 +1941,24 @@
         .track-scale { display: flex; gap: 6px; padding: 4px 10px; }
         .track-scale select { font-size: 11px; background: #171923; color: #b6e9ee; padding: 3px; }
         .velocity-view .step-inner { cursor: ns-resize; opacity: var(--velocity); }
+        .step.note-destination, #mobile-studio button.note-destination {
+            outline: 2px solid var(--accent-cyan);
+            outline-offset: -2px;
+            background-color: rgba(0,242,255,.25);
+        }
         .velocity-view .step-inner::after {
             content: ''; position: absolute; bottom: 0; height: 3px;
             background: white; left: 0; width: calc(100% * var(--velocity));
         }
         .hotkey-list {
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
+            gap: 16px 24px;
             margin-top: 16px;
         }
+        .hotkey-list h3 { font: 600 12px var(--font-mono); color: var(--accent-cyan); margin: 0 0 8px; }
+        .hotkey-list .hotkey-item { gap: 8px; margin-top: 5px; }
+        .hotkey-list .hotkey-key { text-align: right; }
 
         .hotkey-item {
             display: flex;
@@ -2315,6 +2323,8 @@
 #arrangement-map { display: flex; align-items: center; min-width: 0; flex: 1 1 230px; gap: 6px; }
 .arrangement-drop-slot { padding: 2px 8px; border: 1px dashed #545869; border-radius: 4px; color: #a7aec0; }
 .arrangement-drop-slot.over { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+.arrangement-clip[draggable="true"] strong { cursor: grab; }
+.arrangement-clip.over { outline: 2px solid var(--accent-cyan); outline-offset: -2px; }
 .arrangement-preview { display: flex; gap: 1px; height: 14px; align-items: end; }
 .arrangement-preview-cell { background: #434554; width: 2px; height: 2px; }
 .arrangement-preview-cell.on { background: var(--accent-cyan); }
